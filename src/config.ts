@@ -14,6 +14,11 @@ export const topicNames = {
   savedMap: "/lightnav/localization/map_cloud",
   savedTrajectory: "/lightnav/localization/path",
   missionPath: "/lightnav/path",
+  // 走行のデバッグ表示（閲覧用の接続で購読するだけ）
+  navigationPose: "/lightnav/pose",
+  commandVelocity: "/cmd_vel",
+  rawCommandVelocity: "/lightnav/cmd_vel_raw",
+  arcCandidates: "/lightnav/controller/arc_candidates",
   transform: "/tf",
   staticTransform: "/tf_static",
   // 状態

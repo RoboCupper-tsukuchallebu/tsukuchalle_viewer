@@ -8,6 +8,8 @@ import { createObstacleLayer } from "./obstacleLayer.ts";
 import { createObstacleController } from "./obstacleController.ts";
 import { setObjectTransform } from "./frameTransform.ts";
 import { createPathLayer } from "./pathLayer.ts";
+import { createNavigationDebugLayer } from "./navigationDebugLayer.ts";
+import { createNavigationDebugController } from "./navigationDebugController.ts";
 import { createScene } from "./sceneSetup.ts";
 import { createStatusReporter } from "./statusReporter.ts";
 import { refreshScene } from "./sceneRefresher.ts";
@@ -53,6 +55,7 @@ export const mountPanel: MountPanel = (container, context) => {
   let odometry: Odometry | undefined;
   const obstacles = createObstacleLayer(scene);
   const pathLayer = createPathLayer(scene, report);
+  const navigationDebug = createNavigationDebugLayer(scene);
   const refresh = () => {
     if (form.obstacle.checked) {
       const gridAvailable = obstacles.frame && setObjectTransform(obstacles.gridGroup, obstacles.frame, frameSelection.selectedFrame, transformTree);
@@ -62,6 +65,7 @@ export const mountPanel: MountPanel = (container, context) => {
       if (!zoneFrame) obstacles.zoneGroup.visible = false;
       report("obstacleZones", zoneFrame && !zonesAvailable ? `障害物: ${zoneFrame} の TF がありません` : "");
     }
+    report("navigationTransform", navigationDebug.applyTransforms(transformTree, frameSelection.selectedFrame).join(" / "));
     refreshScene({
       transformTree,
       selectedFrame: frameSelection.selectedFrame,
@@ -75,6 +79,7 @@ export const mountPanel: MountPanel = (container, context) => {
   };
   const frameSelection = createFrameSelection(select, transformTree, refresh);
   releases.push(createObstacleController(context, form, obstacles, refresh, report));
+  releases.push(createNavigationDebugController(context, form, navigationDebug, refresh, report));
   obstacles.clear();
   const clouds = createCloudController(scene, context, form, report, refresh);
   releases.push(subscribeTransforms(context, transformTree, report, () => { frameSelection.update(); }));

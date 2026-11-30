@@ -33,6 +33,9 @@ export function createControlsForm() {
   const velodyne = document.createElement("input");
   velodyne.type = "checkbox";
   label("velodyne を表示 ", velodyne);
+  const navigationDebug = document.createElement("input");
+  navigationDebug.type = "checkbox";
+  label("走行デバッグを表示 ", navigationDebug);
   const obstacle = document.createElement("input");
   obstacle.type = "checkbox";
   label("障害物を表示 ", obstacle);
@@ -64,7 +67,10 @@ export function createControlsForm() {
   const warning = document.createElement("span");
   warning.textContent = "約 1.5 MB × 10 Hz。細い回線では遅れることがあります。";
   warning.hidden = true;
-  root.append(warning, obstacleStatus, zoneSource, zoneWarning);
+  const navigationDebugText = document.createElement("div");
+  navigationDebugText.className = "navigation-debug-text";
+  navigationDebugText.hidden = true;
+  root.append(warning, obstacleStatus, zoneSource, zoneWarning, navigationDebugText);
   velodyne.addEventListener("change", () => {
     warning.hidden = !velodyne.checked;
   });
@@ -76,7 +82,7 @@ export function createControlsForm() {
   };
   const mapInput = topicInput("保存地図 ", topicNames.savedMap);
   const trajectoryInput = topicInput("軌跡 ", topicNames.savedTrajectory);
-  return { root, frame, limit, mapLimit, velodyne, obstacle, unknownCells, zoneDimensions, obstacleStatus, zoneSource, zoneWarning, mapInput, trajectoryInput };
+  return { root, frame, limit, mapLimit, velodyne, navigationDebug, navigationDebugText, obstacle, unknownCells, zoneDimensions, obstacleStatus, zoneSource, zoneWarning, mapInput, trajectoryInput };
 }
 
 export type ControlsForm = ReturnType<typeof createControlsForm>;

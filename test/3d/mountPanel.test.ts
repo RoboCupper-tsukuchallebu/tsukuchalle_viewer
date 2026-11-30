@@ -87,3 +87,39 @@ it("保存済みの静的 TF を読み、オーバーレイを開き直した場
   removeOverlay();
   context.channelBinding.dispose();
 });
+
+it("走行デバッグは閲覧用の接続だけで購読し、値を文字で出し、書き込み用の接続には何も送らない", () => {
+  vi.stubGlobal("Worker", FakeWorker);
+  const context = makeContext();
+  const writing = new FoxgloveClient({ url: "" });
+  const writingSubscribe = vi.spyOn(writing, "subscribeToTopic");
+  const writingCall = vi.spyOn(writing, "callService");
+  const viewingSubscribe = vi.spyOn(context.connections.viewing, "subscribeToTopic");
+  const container = document.createElement("div");
+  const release = mountPanel(container, { ...context, connections: { viewing: context.connections.viewing, writing } });
+  const checkbox = [...container.querySelectorAll("label")].find((label) => label.textContent.startsWith("走行デバッグを表示"))?.querySelector("input");
+  if (!checkbox) throw new Error("走行デバッグのスイッチが無い");
+
+  checkbox.checked = true;
+  checkbox.dispatchEvent(new Event("change"));
+  context.topicStore.put(topicNames.followStatus, {
+    state: 4, active_layer: 1, path_deviation_m: 0.1, remaining_distance_m: 2, commanded_linear_mps: 0, commanded_angular_rps: 0.8, is_stuck: false,
+  }, 0n);
+  context.topicStore.put(topicNames.commandVelocity, { linear: { x: 0, y: 0, z: 0 }, angular: { x: 0, y: 0, z: 0.8 } }, 0n);
+
+  const subscribed = viewingSubscribe.mock.calls.map(([topic]) => topic);
+  for (const topic of [topicNames.navigationPose, topicNames.commandVelocity, topicNames.rawCommandVelocity, topicNames.followStatus, topicNames.obstacleStatus, topicNames.arcCandidates]) {
+    expect(subscribed).toContain(topic);
+  }
+  const text = container.querySelector(".navigation-debug-text")?.textContent ?? "";
+  expect(text).toContain("追従: BLOCKED (4) / 層 LAYER_AVOID (1)");
+  expect(text).toContain("（その場旋回）");
+  expect(writingSubscribe).not.toHaveBeenCalled();
+  expect(writingCall).not.toHaveBeenCalled();
+
+  checkbox.checked = false;
+  checkbox.dispatchEvent(new Event("change"));
+  expect(container.querySelector<HTMLElement>(".navigation-debug-text")?.hidden).toBe(true);
+  release();
+  context.channelBinding.dispose();
+});
