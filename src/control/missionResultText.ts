@@ -5,18 +5,26 @@ const statusLabels: Record<number, string> = {
   4: "成功（SUCCEEDED）", 5: "取り消し（CANCELED）", 6: "中断（ABORTED）",
 };
 
+/** get_result の応答。foxglove_bridge のスキーマは平らで、status と Result の欄が同じ段に並ぶ（`result` という欄は無い）。 */
 export function missionResultText(value: unknown): string {
   const response = record(value);
-  const result = record(response["result"]);
   const status = typeof response["status"] === "number" ? statusLabels[response["status"]] ?? "不明" : "不明";
-  const success = result["success"] === true ? "成功" : result["success"] === false ? "失敗" : "不明";
-  const message = typeof result["message"] === "string" ? result["message"] : "";
-  const count = typeof result["reached_count"] === "number" ? result["reached_count"] : "不明";
+  const success = response["success"] === true ? "成功" : response["success"] === false ? "失敗" : "不明";
+  const message = typeof response["message"] === "string" ? response["message"] : "";
+  const count = typeof response["reached_count"] === "number" ? response["reached_count"] : "不明";
   return `結果: ${status}、処理: ${success}、到達数: ${count}${message ? `、メッセージ: ${message}` : ""}`;
 }
 
+/**
+ * feedback トピック（FollowWaypoints_FeedbackMessage）の Feedback の欄。
+ * foxglove_bridge のスキーマは平らで、goal_id の後ろに Feedback の欄が並ぶ（`feedback` という欄は無い）。
+ */
+export function missionFeedback(value: unknown): Record<string, unknown> {
+  return record(value);
+}
+
 export function missionFeedbackText(value: unknown): string {
-  const feedback = record(record(value)["feedback"]);
+  const feedback = missionFeedback(value);
   const state = typeof feedback["state"] === "string" ? feedback["state"] : "不明";
   const index = typeof feedback["current_waypoint_index"] === "number" ? feedback["current_waypoint_index"] : "不明";
   const distance = typeof feedback["distance_to_waypoint_m"] === "number" ? `${feedback["distance_to_waypoint_m"].toFixed(2)} m` : "不明";

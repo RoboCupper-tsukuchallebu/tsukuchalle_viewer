@@ -4,6 +4,7 @@ import type { WriteGate } from "./writeGate.ts";
 import { requestConfirmation } from "./confirmDialog.ts";
 import type { TopicStore } from "../store/topicStore.ts";
 import { actionRoot, MissionClient, record } from "./missionClient.ts";
+import { missionFeedback } from "./missionResultText.ts";
 
 export type MissionControlsContext = { topBar: TopBar; connections: ViewerConnections; writeGate: WriteGate; topicStore?: TopicStore };
 type ControlKind = "stop" | "pause" | "resume";
@@ -67,7 +68,7 @@ export function startMissionControls({ topBar, connections, topicStore }: Missio
 
 function subscribeFeedback(topicStore: TopicStore | undefined, setPaused: (value: boolean) => void): void {
   topicStore?.subscribe(`${actionRoot}/feedback`, (entry) => {
-    const state = record(record(entry.value)["feedback"])["state"];
+    const state = missionFeedback(entry.value)["state"];
     if (state === "PAUSED") {
       setPaused(true);
     } else if (state === "FOLLOWING" || state === "PLANNING" || state === "IDLE") {
