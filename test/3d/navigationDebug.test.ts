@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Line, Points, Scene } from "three";
+import { Group, Line, Points, Scene, Vector3 } from "three";
 import fixtures from "../fixtures/rosMessages.json";
 import { createChannelDecoder } from "../../src/decoding/channelDecoder.ts";
 import {
@@ -121,6 +121,30 @@ describe("走行のデバッグ表示の 3D", () => {
     expect(layer.applyTransforms(tree, "map")).toEqual([]);
     layer.dispose();
     expect(scene.children).toHaveLength(0);
+  });
+
+  it("base_footprint の TF が無いときは、回避の候補と障害物を /lightnav/pose で置き、そう書く", () => {
+    const scene = new Scene();
+    const layer = createNavigationDebugLayer(scene);
+    const emptyTree = new TransformTree();
+    layer.updatePose(poseStamped);
+    layer.updateArcCandidates(arcMessage);
+
+    expect(layer.applyTransforms(emptyTree, "map")).toEqual(["回避の候補: base_footprint の TF が無いので /lightnav/pose で置いています"]);
+    const grid = new Group();
+    expect(layer.placeInRobotFrame(grid, "base_footprint", emptyTree, "map")).toBe("pose");
+    expect(grid.visible).toBe(true);
+    expect(grid.position.toArray()).toEqual([1, 2, 0]);
+    // 車体の前（+x）は、pose の向き（左に 90 度）で map の +y になる。
+    const forward = new Vector3(1, 0, 0).applyQuaternion(grid.quaternion);
+    expect(forward.x).toBeCloseTo(0);
+    expect(forward.y).toBeCloseTo(1);
+    // 車体のフレームでなければ、pose では置かない。
+    expect(layer.placeInRobotFrame(grid, "velodyne", emptyTree, "map")).toBe("none");
+    expect(grid.visible).toBe(false);
+    // pose の frame から表示フレームへの TF も無ければ置かない。
+    expect(layer.placeInRobotFrame(grid, "base_footprint", emptyTree, "odom")).toBe("none");
+    layer.dispose();
   });
 
   it("走行経路に waypoint の印を、経路の線の子として置く", () => {

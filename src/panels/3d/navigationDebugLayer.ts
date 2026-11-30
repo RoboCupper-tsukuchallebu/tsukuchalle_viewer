@@ -1,5 +1,5 @@
 // 走行のデバッグ表示の 3D の部分。/lightnav/pose の矢印、/cmd_vel の先の通り道とその場旋回の弧、回避の候補の線。
-import { ArrowHelper, BufferGeometry, Group, Line, LineBasicMaterial, Vector3, type Object3D, type Scene } from "three";
+import { ArrowHelper, BufferGeometry, Group, Line, LineBasicMaterial, Quaternion, Vector3, type Object3D, type Scene } from "three";
 import { setObjectTransform } from "./frameTransform.ts";
 import {
   isInPlaceRotation, predictedPathPoints, predictedTurnRadians, readArcCandidates, readPoseStamped, readVelocityCommand,
@@ -17,6 +17,13 @@ const spinArcSegments = 48;
 const feasibleArcColor = 0x00cc00;
 const selectedArcColor = 0x00ffff;
 const rejectedArcColor = 0xcc0000;
+/**
+ * TF が引けないとき /lightnav/pose で代わりに置いてよい、車体のフレーム。
+ * controller は /lightnav/pose と base_footprint の local_grid を組み合わせて判定するので、同じ重ね方になる。
+ */
+const robotBodyFrames = new Set(["base_footprint", "base_link"]);
+
+export type Placement = "transform" | "pose" | "none";
 
 /** commandGroup と arcGroup には lineFrom で作った線だけを入れる。 */
 function disposeLines(group: Group): void {
@@ -39,6 +46,12 @@ function spinArcPoints(turnRadians: number): Vector3[] {
     points.push(new Vector3(spinArcRadiusMeters * Math.cos(angle), spinArcRadiusMeters * Math.sin(angle), drawHeight));
   }
   return points;
+}
+
+export function placementReasons(label: string, placement: Placement, frame: string, selectedFrame: string): string[] {
+  if (placement === "pose") return [`${label}: ${frame} の TF が無いので /lightnav/pose で置いています`];
+  if (placement === "none") return [`${label}: ${frame} から ${selectedFrame} への TF がありません`];
+  return [];
 }
 
 export function createNavigationDebugLayer(scene: Scene) {
@@ -67,7 +80,24 @@ export function createNavigationDebugLayer(scene: Scene) {
   }
   hideAll();
 
+  /**
+   * 車体のフレーム（frame）にある object を表示フレームへ置く。まず TF を使い、引けなければ
+   * /lightnav/pose（pose の frame から表示フレームへの TF と合わせる）で置く。どちらでもなければ隠す。
+   */
+  function placeInRobotFrame(object: Object3D, frame: string, transformTree: TransformTree, selectedFrame: string): Placement {
+    if (setObjectTransform(object, frame, selectedFrame, transformTree)) return "transform";
+    if (!pose || !robotBodyFrames.has(frame)) return "none";
+    const poseFrameTransform = transformTree.lookup(pose.frame, selectedFrame);
+    if (!poseFrameTransform) return "none";
+    const robotRotation = new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), pose.yawRadians);
+    object.position.set(pose.x, pose.y, pose.z).applyQuaternion(poseFrameTransform.rotation).add(poseFrameTransform.translation);
+    object.quaternion.copy(poseFrameTransform.rotation).multiply(robotRotation);
+    object.visible = true;
+    return "pose";
+  }
+
   return {
+    placeInRobotFrame,
     /** 読めれば true。 */
     updatePose(value: unknown): boolean {
       pose = readPoseStamped(value);
@@ -96,16 +126,19 @@ export function createNavigationDebugLayer(scene: Scene) {
       }
       return true;
     },
-    /** 表示フレームへの TF を当てる。TF が無いものは隠し、理由を返す。 */
+    /** 表示フレームへの TF を当てる。TF が無いものは隠し、理由を返す（pose で代わりに置いたときもそう書く）。 */
     applyTransforms(transformTree: TransformTree, selectedFrame: string): string[] {
       const reasons: string[] = [];
-      const apply = (object: Object3D, frame: string, label: string) => {
-        if (!setObjectTransform(object, frame, selectedFrame, transformTree)) reasons.push(`${label}: ${frame} から ${selectedFrame} への TF がありません`);
-      };
-      if (pose) apply(poseFrameGroup, pose.frame, "ロボットの姿勢");
-      else poseFrameGroup.visible = false;
-      if (arcFrame && arcGroup.children.length > 0) apply(arcGroup, arcFrame, "回避の候補");
-      else arcGroup.visible = false;
+      if (pose && !setObjectTransform(poseFrameGroup, pose.frame, selectedFrame, transformTree)) {
+        reasons.push(`ロボットの姿勢: ${pose.frame} から ${selectedFrame} への TF がありません`);
+      }
+      if (!pose) poseFrameGroup.visible = false;
+      if (arcFrame && arcGroup.children.length > 0) {
+        const placement = placeInRobotFrame(arcGroup, arcFrame, transformTree, selectedFrame);
+        reasons.push(...placementReasons("回避の候補", placement, arcFrame, selectedFrame));
+      } else {
+        arcGroup.visible = false;
+      }
       return reasons;
     },
     clear: hideAll,

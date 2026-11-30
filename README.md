@@ -134,7 +134,7 @@ lightnav_sim と書き込み用 bridge を起動し、点群を購読したま�
   - 速度指令: `/cmd_vel`（safety gate の後）と `/lightnav/cmd_vel_raw`（controller が出した値）。両方を並べると、safety gate が止めているのかが分かります。
   - 姿勢、障害物（`/lightnav/obstacle_status` の stop・slow・最近傍、古い入力の名前）、回避の候補の本数・却下の理由・状態の文。
 
-走行経路（`/lightnav/path`）には、`waypoint_indices` が指す点に紫の印を出します（スイッチに関係なく）。ローカルの占有グリッドは「障害物を表示」で出ます（TF で base_footprint から表示フレームへ動かします）。
+走行経路（`/lightnav/path`）には、`waypoint_indices` が指す点に紫の印を出します（スイッチに関係なく）。ローカルの占有グリッドとゾーンは「障害物を表示」で出ます（TF で base_footprint から表示フレームへ動かします）。走行デバッグが入っていて base_footprint（または base_link）の TF が引けないときは、占有グリッド・ゾーン・回避の候補を `/lightnav/pose` の位置と向きで置き、状態の行に「/lightnav/pose で置いています」と出します。controller も `/lightnav/pose` と base_footprint の local_grid を組み合わせて判定するので、同じ重ね方になります。
 
 その場で回り続けるときの見方の例: 追従が `BLOCKED`・層が `LAYER_AVOID` で、`/cmd_vel_raw` が「その場旋回」、回避の候補がすべて赤なら、controller が実行可能な弧を見つけられていません。却下の理由と、障害物の行（stop・slow の占有、古い入力）、赤いセルの位置を見比べます。
 
