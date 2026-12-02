@@ -5,13 +5,21 @@ import { actionRoot, createGoal, MissionClient, record, type Waypoint } from "..
 import { missionFeedback, missionResultText, missionFeedbackText, missionStatusText } from "../../control/missionResultText.ts";
 import type { MountPanel, PanelContext } from "../../layout/panelContext.ts";
 import { waypointStore } from "../../store/waypointStore.ts";
-import { addOverlay, getRobotPoseInMap, onGroundClick, onGroundClickRejected } from "../3d/viewApi.ts";
+import { addOverlay, getRobotPoseInMap, onGroundClick, onGroundClickRejected, registerDragHandles } from "../3d/viewApi.ts";
 
 const markerRadius = 0.2;
 const markerColor = 0xffaa00;
 let missionResult = "";
 let latestGoalId: Uint8Array | undefined;
 const resultListeners = new Set<(message: string) => void>();
+/** 最後に mission へ受理された waypoint（x, y, 到達半径）。一覧がこれと違えば、送り直すまで mission に反映されていない。 */
+let sentSnapshot: string | undefined;
+const sentListeners = new Set<() => void>();
+const unsentChangeNotice = "送信済みの mission には反映されていません。変えた waypoint は「mission に送信」で送り直したときに反映されます。";
+
+function snapshotOf(points: readonly Waypoint[]): string {
+  return JSON.stringify(points.map((point) => [point.x, point.y, point.arrival_radius_m]));
+}
 
 function setMissionResult(message: string): void {
   missionResult = message;
@@ -41,10 +49,28 @@ function makeButton(text: string, action: () => void): HTMLButtonElement {
   return button;
 }
 
+function makeCoordinateLabel(name: "x" | "y", point: Waypoint, index: number): HTMLLabelElement {
+  const label = document.createElement("label");
+  label.textContent = `${name} m `;
+  const input = document.createElement("input");
+  input.type = "number";
+  input.step = "0.01";
+  input.dataset["coordinate"] = name;
+  input.value = point[name].toFixed(2);
+  input.addEventListener("change", () => {
+    if (!Number.isFinite(input.valueAsNumber)) {
+      input.value = point[name].toFixed(2);
+      return;
+    }
+    const next = { x: point.x, y: point.y, [name]: input.valueAsNumber };
+    waypointStore.setPosition(index, next.x, next.y);
+  });
+  label.append(input, " ");
+  return label;
+}
+
 function makeRow(point: Waypoint, index: number): HTMLLIElement {
   const row = document.createElement("li");
-  const label = document.createElement("span");
-  label.textContent = `${point.x.toFixed(2)}, ${point.y.toFixed(2)} `;
   const radiusLabel = document.createElement("label");
   radiusLabel.textContent = "到達半径 m ";
   const radius = document.createElement("input");
@@ -60,20 +86,22 @@ function makeRow(point: Waypoint, index: number): HTMLLIElement {
     waypointStore.radius(index, radius.valueAsNumber);
   });
   radiusLabel.append(radius);
-  row.append(label, radiusLabel, makeButton("↑", () => { waypointStore.move(index, -1); }),
+  row.append(makeCoordinateLabel("x", point, index), makeCoordinateLabel("y", point, index), radiusLabel, makeButton("↑", () => { waypointStore.move(index, -1); }),
     makeButton("↓", () => { waypointStore.move(index, 1); }),
     makeButton("削除", () => { waypointStore.remove(index); }));
   return row;
 }
 
-function renderPoints(list: HTMLOListElement, overlay: Group): void {
-  list.replaceChildren();
+function renderList(list: HTMLOListElement, points: readonly Waypoint[]): void {
+  list.replaceChildren(...points.map((point, index) => makeRow(point, index)));
+}
+
+/** 3D の目印と線を描き直す。ドラッグ中は、まだ保存していない位置を points に入れて呼ぶ。 */
+function renderOverlay(overlay: Group, points: readonly Waypoint[]): void {
   clearOverlay(overlay);
-  const points = waypointStore.get();
   const pose = getRobotPoseInMap();
   const height = pose.isAvailable ? pose.z : 0;
-  for (const [index, point] of points.entries()) {
-    list.append(makeRow(point, index));
+  for (const point of points) {
     const marker = new Mesh(new SphereGeometry(markerRadius), new MeshBasicMaterial({ color: markerColor }));
     marker.position.set(point.x, point.y, height);
     overlay.add(marker);
@@ -110,8 +138,9 @@ async function sendMission(client: MissionClient, context: PanelContext): Promis
   const canSend = () => context.writeGate.isEnabled && context.connections.writing?.state === "connected";
   if (!canSend()) return;
   let goal: ReturnType<typeof createGoal>;
+  const createdFrom = waypointStore.get();
   try {
-    goal = createGoal(waypointStore.get());
+    goal = createGoal(createdFrom);
   } catch (error) {
     setMissionResult(String(error));
     return;
@@ -125,6 +154,8 @@ async function sendMission(client: MissionClient, context: PanelContext): Promis
       setMissionResult("goal は拒否されました");
       return;
     }
+    sentSnapshot = snapshotOf(createdFrom);
+    sentListeners.forEach((listener) => { listener(); });
     setMissionResult("goal を受理しました。結果を待っています");
     const result = record(await client.getResult(goal.goal_id));
     if (isLatestGoal(goal.goal_id.uuid)) setMissionResult(missionResultText(result));
@@ -137,8 +168,10 @@ export const mountPanel: MountPanel = (container, context) => {
   const heading = document.createElement("h2");
   heading.textContent = "Waypoints";
   const hint = document.createElement("p");
-  hint.textContent = "3D の地面をクリックして配置します（map 座標）。";
+  hint.textContent = "3D の地面をクリックして配置します（map 座標）。橙色の点をドラッグすると動かせます。x・y は一覧の数値でも直せます。";
   const list = document.createElement("ol");
+  const unsentNotice = document.createElement("p");
+  unsentNotice.dataset["role"] = "unsent-notice";
   const client = new MissionClient(context.connections.writing);
   const send = makeButton("mission に送信", () => { void sendMission(client, context); });
   const result = document.createElement("p");
@@ -152,14 +185,32 @@ export const mountPanel: MountPanel = (container, context) => {
   const previousStatus = context.topicStore.get(`${actionRoot}/status`);
   if (previousFeedback) feedback.textContent = missionFeedbackText(previousFeedback.value);
   if (previousStatus) status.textContent = missionStatusText(previousStatus.value);
-  container.append(heading, hint, list, send, result, feedback, status);
+  container.append(heading, hint, list, unsentNotice, send, result, feedback, status);
   const overlay = new Group();
   const releaseOverlay = addOverlay(overlay);
+  const renderNotice = () => {
+    const hasUnsentChange = sentSnapshot !== undefined && sentSnapshot !== snapshotOf(waypointStore.get());
+    unsentNotice.textContent = hasUnsentChange ? unsentChangeNotice : "";
+  };
   const render = () => {
-    renderPoints(list, overlay);
+    renderList(list, waypointStore.get());
+    renderOverlay(overlay, waypointStore.get());
+    renderNotice();
     send.disabled = !context.writeGate.isEnabled || context.connections.writing?.state !== "connected" || waypointStore.get().length === 0;
   };
-  const releases = [onGroundClick((point) => { waypointStore.add(point.x, point.y); }),
+  sentListeners.add(renderNotice);
+  const releases = [registerDragHandles({
+      handles: () => waypointStore.get().map((point) => ({ x: point.x, y: point.y, radiusMeters: markerRadius })),
+      onPreview: (index, point) => {
+        renderOverlay(overlay, waypointStore.get().map((current, currentIndex) => currentIndex === index ? { ...current, x: point.x, y: point.y } : current));
+      },
+      onCommit: (index, point) => {
+        waypointStore.setPosition(index, point.x, point.y);
+        renderOverlay(overlay, waypointStore.get());
+      },
+      onCancel: () => { renderOverlay(overlay, waypointStore.get()); },
+    }),
+    onGroundClick((point) => { waypointStore.add(point.x, point.y); }),
     onGroundClickRejected((reason) => { result.textContent = reason; }),
     waypointStore.subscribe(render), context.writeGate.subscribe(render),
     context.topicStore.subscribe(`${actionRoot}/feedback`, (entry) => { feedback.textContent = missionFeedbackText(entry.value); }),
@@ -171,6 +222,7 @@ export const mountPanel: MountPanel = (container, context) => {
     clearOverlay(overlay);
     releaseOverlay();
     resultListeners.delete(resultListener);
+    sentListeners.delete(renderNotice);
     container.replaceChildren();
   };
 };

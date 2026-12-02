@@ -74,3 +74,32 @@ export function registerRobotPoseProvider(provider: () => RobotPoseInMap): () =>
 export function getRobotPoseInMap(): RobotPoseInMap {
   return poseProvider?.() ?? { isAvailable: false, reason: "3D パネルが開かれていません" };
 }
+
+/** 3D の上でつかんで動かせる点（map 座標）。高さはロボットの高さに合わせる。 */
+export type DragHandle = { x: number; y: number; radiusMeters: number };
+
+/** つかめる点を持つパネルが、3D のドラッグ操作に渡す窓口。 */
+export type DragHandleOwner = {
+  handles: () => readonly DragHandle[];
+  /** ドラッグ中、点が動くたびに呼ぶ（保存はしない。表示だけ動かす）。 */
+  onPreview: (index: number, point: GroundPoint) => void;
+  /** 離した時点で 1 回だけ呼ぶ。 */
+  onCommit: (index: number, point: GroundPoint) => void;
+  /** Escape・pointercancel・解除で、ドラッグ中の表示を元に戻す。 */
+  onCancel: (index: number) => void;
+};
+let dragHandleOwner: DragHandleOwner | undefined;
+
+export function registerDragHandles(owner: DragHandleOwner): () => void {
+  const previousOwner = dragHandleOwner;
+  dragHandleOwner = owner;
+  return () => {
+    if (dragHandleOwner === owner) {
+      dragHandleOwner = previousOwner;
+    }
+  };
+}
+
+export function getDragHandles(): DragHandleOwner | undefined {
+  return dragHandleOwner;
+}

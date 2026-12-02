@@ -22,6 +22,13 @@ export const waypointStore = {
     const reordered = points.filter((_, pointIndex) => pointIndex !== index);
     update([...reordered.slice(0, target), points[index], ...reordered.slice(target)]);
   },
+  /** 点の位置（map 座標）だけを変える。到達半径と順序はそのまま。 */
+  setPosition: (index: number, x: number, y: number): void => {
+    const current = points[index];
+    if (!current || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (current.x === x && current.y === y) return;
+    update(points.map((point, pointIndex) => pointIndex === index ? { ...point, x, y } : point));
+  },
   radius: (index: number, value: number): void => {
     if (!points[index] || !Number.isFinite(value) || value < 0) return;
     update(points.map((point, pointIndex) => pointIndex === index ? { ...point, arrival_radius_m: value } : point));

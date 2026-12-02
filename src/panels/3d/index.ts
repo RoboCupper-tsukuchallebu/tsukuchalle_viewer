@@ -2,6 +2,7 @@ import type { Object3D } from "three";
 import type { MountPanel } from "../../layout/panelContext.ts";
 import { createMarkerController } from "./markerController.ts";
 import { attachClickHandler } from "./clickHandler.ts";
+import { attachHandleDragHandler } from "./handleDrag.ts";
 import { attachOverlays, registerRobotPoseProvider } from "./viewApi.ts";
 import { createCloudController } from "./cloudController.ts";
 import { createControlsForm, type ControlsForm } from "./controlsForm.ts";
@@ -49,7 +50,7 @@ export const mountPanel: MountPanel = (container, context) => {
       root.remove();
     };
   }
-  const { scene, camera, renderer, robot, overlayGroup } = setup;
+  const { scene, camera, renderer, controls, robot, overlayGroup } = setup;
   const detachOverlays = attachOverlays(overlayGroup);
   const transformTree = transformTreeFor(context.topicStore);
   const releasePoseProvider = registerRobotPoseProvider(() => robotPoseInMap(transformTree, Date.now()));
@@ -108,6 +109,17 @@ export const mountPanel: MountPanel = (container, context) => {
     attachClickHandler(
       renderer.domElement,
       camera,
+      transformTree,
+      () => frameSelection.selectedFrame,
+      report,
+    ),
+  );
+  releases.push(
+    attachHandleDragHandler(
+      renderer.domElement,
+      camera,
+      controls,
+      overlayGroup,
       transformTree,
       () => frameSelection.selectedFrame,
       report,
