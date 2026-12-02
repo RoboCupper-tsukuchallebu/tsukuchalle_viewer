@@ -49,7 +49,7 @@ test("幅 360 px で localization のモードと設定を選び、確認画面�
   await expect(page.locator('[data-control="stop"]')).toBeInViewport();
 });
 
-test("幅 360 px で地図作成の停止に「保存してから止める」を出し、保存が終わってから停止を送る", async ({ page }) => {
+test("幅 360 px で地図作成の停止は保存の流れで確認を出し、保存が終わってから停止を送る", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 });
   const posted: string[] = [];
   let saveMapState = "idle";
@@ -74,13 +74,13 @@ test("幅 360 px で地図作成の停止に「保存してから止める」を
   await page.locator('[data-control="write-switch"]').check();
   await page.getByRole("main").getByRole("button", { name: "停止", exact: true }).click();
   const dialog = page.getByRole("dialog");
-  const checkbox = dialog.locator('[data-control="confirm-checkbox"]');
-  await expect(checkbox).toBeChecked();
-  await expect(checkbox).toBeInViewport();
-  await expect(dialog.getByRole("button", { name: "停止" })).toBeInViewport();
+  const confirm = dialog.getByRole("button", { name: "ループクロージャ付きで保存してから止める" });
+  await expect(dialog.locator('input[type="checkbox"]')).toHaveCount(0);
+  await expect(dialog).toContainText("loop_closure_enabled");
+  await expect(confirm).toBeInViewport();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   expect(posted).toEqual([]);
-  await dialog.getByRole("button", { name: "停止" }).click();
+  await confirm.click();
   await expect(page.getByRole("main").locator('[role="status"]')).toContainText("地図を保存しています");
   await expect.poll(() => posted, { timeout: 10_000 }).toEqual(["/api/services/localization/save_map", "/api/services/localization/stop"]);
   await expect(page.locator('[data-control="stop"]')).toBeInViewport();

@@ -83,8 +83,11 @@ class SaveMapState:
     message: str | None = None
     # "off" when the node did not close loops, the number of closures as text, None when the message does not say.
     loop_closures: str | None = None
+    is_timeout: bool = False
     started_at: float | None = None
     finished_at: float | None = None
+    # StartedAt of the container the call was made to. A result of another (restarted) container does not count.
+    container_started_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -92,6 +95,7 @@ class SaveMapResult:
     is_success: bool
     message: str
     loop_closures: str | None = None
+    is_timeout: bool = False
 
 
 def parse_save_map_output(output):
@@ -115,13 +119,13 @@ class SaveMapJob:
         # Counts the calls and the resets. A call that outlives its container (stopped from outside) must not write into a newer state.
         self.generation = 0
 
-    def try_begin(self):
+    def try_begin(self, container_started_at=None):
         """Return the generation of the new call, or None when a call is already running."""
         with self.lock:
             if self.current.state == "running":
                 return None
             self.generation += 1
-            self.current = SaveMapState(state="running", started_at=self.clock())
+            self.current = SaveMapState(state="running", started_at=self.clock(), container_started_at=container_started_at)
             return self.generation
 
     def finish(self, generation, result):
@@ -130,11 +134,21 @@ class SaveMapJob:
                 return
             self.current = SaveMapState(
                 state="succeeded" if result.is_success else "failed", message=result.message,
-                loop_closures=result.loop_closures, started_at=self.current.started_at, finished_at=self.clock(),
+                loop_closures=result.loop_closures, is_timeout=result.is_timeout, started_at=self.current.started_at, finished_at=self.clock(),
+                container_started_at=self.current.container_started_at,
             )
 
     def reset(self):
         with self.lock:
+            self.generation += 1
+            self.current = SaveMapState()
+
+    def forget_other_container(self, container_started_at):
+        """Drop the state of a container that was restarted from outside (for example `docker compose up` in a terminal)."""
+        with self.lock:
+            recorded = self.current.container_started_at
+            if recorded is None or recorded == container_started_at:
+                return
             self.generation += 1
             self.current = SaveMapState()
 
@@ -148,7 +162,21 @@ class SaveMapJob:
         elapsed_seconds = None
         if current.started_at is not None:
             elapsed_seconds = int((current.finished_at if current.finished_at is not None else self.clock()) - current.started_at)
-        return {"state": current.state, "message": current.message, "loop_closures": current.loop_closures, "elapsed_seconds": elapsed_seconds}
+        return {
+            "state": current.state, "message": current.message, "loop_closures": current.loop_closures,
+            "timed_out": current.is_timeout, "elapsed_seconds": elapsed_seconds,
+        }
+
+
+def parse_stop_options(body):
+    """Validate the optional body of POST /services/localization/stop: `{"without_loop_closure": true | false}` only."""
+    try:
+        data = json.loads(body)
+    except (UnicodeDecodeError, ValueError):
+        raise InvalidRequestError("body must be a JSON object") from None
+    if not isinstance(data, dict) or set(data) != {"without_loop_closure"} or not isinstance(data["without_loop_closure"], bool):
+        raise InvalidRequestError("body must have exactly without_loop_closure (true or false)")
+    return data["without_loop_closure"]
 
 
 def parse_localization_selection(body):
@@ -228,16 +256,17 @@ class Manager:
             result[LOCALIZATION_PARAMS_VARIABLE] = LOCALIZATION_PARAMS_FILES[selection.params]
         return result
 
-    def action(self, key, action, selection=None):
+    def action(self, key, action, selection=None, *, without_loop_closure=False):
         item = self.config[key]
         if (selection is not None) != (key == LOCALIZATION_ID and action == "start"):
             raise InvalidRequestError("selection is required for localization start only")
         # "up -d" on a running container would recreate it with the new settings, which stops a mapping run without asking.
         if selection is not None and self.status(key)["running"]:
             raise ConflictError("stop localization first")
-        # Stopping in the middle of the loop closure leaves the map of the previous stage, so the caller has to wait for the save.
-        if key == LOCALIZATION_ID and action == "stop" and self.save_map_job.is_running():
-            raise ConflictError("the map is being saved")
+        if key == LOCALIZATION_ID and action == "stop":
+            self.require_map_saved_before_stop(without_loop_closure)
+        elif without_loop_closure:
+            raise InvalidRequestError("without_loop_closure is for localization stop only")
         environment = self.environment(selection)
         if item.get("bag"):
             containers = run(["docker", "ps", "-a", "--filter", "name=^/bag-rec$", "--format", "{{.State}}"] ).stdout.splitlines()
@@ -258,6 +287,28 @@ class Manager:
             # The container is new after a start and gone after a stop, so a result of the old one no longer applies.
             self.save_map_job.reset()
 
+    def require_map_saved_before_stop(self, without_loop_closure):
+        """A mapping localization stops only after a successful save_map (user decision 2026-12-02).
+
+        Stopping alone saves a map without loop closures, and stopping in the middle of the loop closure leaves the map of the previous stage.
+        After a failed save_map, `without_loop_closure` is the explicit way to stop anyway.
+        """
+        if self.save_map_job.is_running():
+            raise ConflictError("the map is being saved")
+        status = self.status(LOCALIZATION_ID)
+        if not status["running"] or status["mode"] != "mapping":
+            return
+        state = self.save_map_job.snapshot()["state"]
+        if state == "succeeded":
+            return
+        if state == "failed":
+            if without_loop_closure:
+                return
+            raise ConflictError("the last save_map failed: save the map again, or stop with without_loop_closure")
+        if without_loop_closure:
+            raise ConflictError("without_loop_closure is accepted only after a failed save_map")
+        raise ConflictError("save the map first: save_map has not succeeded")
+
     def start_save_map(self):
         """Start `~/save_map` in a background thread and return the thread. The result is read from status()."""
         item = self.config[LOCALIZATION_ID]
@@ -266,7 +317,7 @@ class Manager:
             raise ConflictError("localization is not running")
         if status["mode"] != "mapping":
             raise ConflictError("localization is not in mapping mode")
-        generation = self.save_map_job.try_begin()
+        generation = self.save_map_job.try_begin(status["started_at"])
         if generation is None:
             raise ConflictError("the map is already being saved")
         thread = threading.Thread(target=self.run_save_map, args=(item, generation), daemon=True)
@@ -291,11 +342,11 @@ class Manager:
         try:
             completed = run(arguments, environment=self.environment(), timeout=SAVE_MAP_TIMEOUT_SECONDS + SAVE_MAP_OUTER_MARGIN_SECONDS)
         except subprocess.TimeoutExpired:
-            return SaveMapResult(is_success=False, message=timeout_message)
+            return SaveMapResult(is_success=False, message=timeout_message, is_timeout=True)
         except subprocess.CalledProcessError as error:
             logging.error("save_map call exited with %s: %s", error.returncode, error.stderr)
             if error.returncode == TIMEOUT_KILLED_EXIT_CODE:
-                return SaveMapResult(is_success=False, message=timeout_message)
+                return SaveMapResult(is_success=False, message=timeout_message, is_timeout=True)
             return SaveMapResult(is_success=False, message=f"save_map call failed (exit code {error.returncode})")
         return parse_save_map_output(completed.stdout)
 
@@ -318,6 +369,8 @@ class Manager:
         result = {"id": key, "running": running, "started_at": details["State"]["StartedAt"] if running else None, "image_tag": details["Config"]["Image"]}
         if key == LOCALIZATION_ID:
             mode, params = read_running_selection(details["Config"].get("Cmd") or []) if running else (None, None)
+            if running:
+                self.save_map_job.forget_other_container(result["started_at"])
             result.update(mode=mode, params=params, save_map=self.save_map_job.snapshot() if running else SaveMapJob().snapshot())
         return result
 
@@ -370,9 +423,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "POST":
             self.respond(405, {"error": "method not allowed"}); return
         selection = None
+        without_loop_closure = False
         try:
             if (parts[1], parts[2]) == (LOCALIZATION_ID, "start"):
                 selection = parse_localization_selection(self.read_request_body())
+            elif (parts[1], parts[2]) == (LOCALIZATION_ID, "stop") and self.headers.get("Content-Length", "0") != "0":
+                without_loop_closure = parse_stop_options(self.read_request_body())
             elif self.headers.get("Content-Length", "0") != "0" or self.headers.get("Transfer-Encoding"):
                 raise InvalidRequestError("body not allowed")
         except InvalidRequestError as error:
@@ -384,7 +440,10 @@ class Handler(BaseHTTPRequestHandler):
                     self.manager.start_save_map()
                     logging.info("action %s %s started", parts[1], parts[2])
                     self.respond(202, {"ok": True}); return
-                self.manager.action(parts[1], parts[2], selection)
+                if (parts[1], parts[2]) == (LOCALIZATION_ID, "stop"):
+                    self.manager.action(parts[1], parts[2], selection, without_loop_closure=without_loop_closure)
+                else:
+                    self.manager.action(parts[1], parts[2], selection)
             logging.info("action %s %s success", parts[1], parts[2])
             self.respond(200, {"ok": True})
         except InvalidRequestError as error:

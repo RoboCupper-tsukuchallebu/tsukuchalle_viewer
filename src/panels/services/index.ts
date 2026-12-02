@@ -1,4 +1,4 @@
-import { requestConfirmation, requestConfirmationWithResult } from "../../control/confirmDialog.ts";
+import { requestConfirmation } from "../../control/confirmDialog.ts";
 import type { PanelContext } from "../../layout/panelContext.ts";
 import {
   defaultLocalizationSelection, describeRunningLocalization, isLocalizationModeId, isLocalizationParamsId,
@@ -6,8 +6,9 @@ import {
   type LocalizationSelection,
 } from "./localizationOptions.ts";
 import {
-  describeSaveMapOutcome, describeSaveMapProgress, describeSaveMapRow, findSaveMapStatus, parseSaveMapStatus, saveMapCheckboxLabel,
-  saveMapMaxConsecutivePollFailures, saveMapPollIntervalMilliseconds, saveMapRequirementNotice, saveMapWaitNotice, type SaveMapStatus,
+  describeSaveMapOutcome, describeSaveMapProgress, describeSaveMapRow, findSaveMapStatus, parseSaveMapStatus, saveMapFlowNotice,
+  saveMapMaxConsecutivePollFailures, saveMapPollIntervalMilliseconds, saveMapRequirementNotice, saveMapStopLabel, saveMapTimeoutWarning,
+  saveMapWaitNotice, type SaveMapStatus,
 } from "./saveMap.ts";
 import "./services.css";
 
@@ -35,8 +36,8 @@ function buildConfirmationLines(service: Service, action: "start" | "stop", verb
   }
   if (isMappingStop(service, action)) {
     lines.push(mapOverwriteNotice, "地図の保存が終わるまで待ちます。");
-    // ループ閉じ込みの保存は済んでいれば、もう一度は求めない（止めたときの保存は、済んだ地図を上書きしない）。
-    lines.push(isLoopClosureSaveDone(service) ? "ループ閉じ込み付きの保存は済んでいます。" : `${saveMapRequirementNotice} ${saveMapWaitNotice}`);
+    // 保存が済んでいれば、もう一度は求めない（止めたときの保存は、済んだ地図を上書きしない）。
+    lines.push(...(isLoopClosureSaveDone(service) ? ["保存は済んでいます。"] : [saveMapFlowNotice, saveMapRequirementNotice, saveMapWaitNotice]));
   }
   return lines;
 }
@@ -126,21 +127,22 @@ export function mountPanel(container: HTMLElement, context: PanelContext): () =>
     }
     return null;
   };
-  // 止める前の保存。止めてよければ画面に出す結果の文（失敗しても止めると選んだときは失敗の文）を、止めないなら null を返す。
-  const saveMapBeforeStop = async (): Promise<string | null> => {
+  // 止める前の保存。止めてよければ、画面に出す結果の文と、ループなしで止めるか（失敗のあとにそう選んだとき）を返す。止めないなら null。
+  const saveMapBeforeStop = async (): Promise<{ summary: string; isWithoutLoopClosure: boolean } | null> => {
     message.textContent = "地図の保存を始めます。";
     const start = await fetch(`/api/services/${localizationId}/save_map`, { method: "POST", headers });
     if (!start.ok) { message.textContent = "地図の保存を始められません。状態を確認してください。停止はしていません。"; return null; }
-    message.textContent = describeSaveMapProgress({ state: "running", message: null, loopClosures: null, elapsedSeconds: 0 });
+    message.textContent = describeSaveMapProgress({ state: "running", message: null, loopClosures: null, timedOut: false, elapsedSeconds: 0 });
     const status = await waitForSaveMap();
     if (status === null) { message.textContent = "保存の状態を取得できません（localization が止まった可能性があります）。停止はしていません。サービスの状態を確認してください。"; return null; }
     const outcome = describeSaveMapOutcome(status);
-    if (status.state === "succeeded") return `${outcome} `;
+    if (status.state === "succeeded") return { summary: `${outcome} `, isWithoutLoopClosure: false };
     const isStopAnyway = await requestConfirmation({
       title: "地図の保存に失敗", lines: [outcome, "止めると、ループ閉じ込みなしの保存になります。止めますか。"], confirmLabel: "ループなしで止める", cancelLabel: "止めない",
+      ...(status.timedOut ? { warnings: [saveMapTimeoutWarning] } : {}),
     });
     if (!isStopAnyway || state.disposed) { message.textContent = `${outcome} 停止はしていません。地図作成は続いています。`; return null; }
-    return `${outcome} `;
+    return { summary: `${outcome} `, isWithoutLoopClosure: true };
   };
   const render = () => {
     list.replaceChildren();
@@ -161,27 +163,35 @@ export function mountPanel(container: HTMLElement, context: PanelContext): () =>
         // 確認画面を開いている間に選択が変わっても、確認した内容をそのまま送る。
         const confirmedSelection = localizationSelection;
         const asksSaveMap = isMappingStop(service, action) && !isLoopClosureSaveDone(service);
-        const confirmation = await requestConfirmationWithResult({
-          title: `${labels[service.id] ?? service.id}を${verb}`, lines: buildConfirmationLines(service, action, verb, confirmedSelection), confirmLabel: verb,
-          ...(asksSaveMap ? { checkbox: { label: saveMapCheckboxLabel, isCheckedByDefault: true } } : {}),
+        const confirmed = await requestConfirmation({
+          title: `${labels[service.id] ?? service.id}を${verb}`, lines: buildConfirmationLines(service, action, verb, confirmedSelection),
+          confirmLabel: asksSaveMap ? saveMapStopLabel : verb,
         });
         // 状態は確認画面を開いている間にも変わる。
         // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
-        if (!confirmation.isConfirmed || !context.writeGate.isEnabled || state.disposed || state.busy) return;
+        if (!confirmed || !context.writeGate.isEnabled || state.disposed || state.busy) return;
         state.busy = true; render();
         try {
+          // 地図作成の停止は、保存を必ず先に挟む（サーバも、保存が成功するまで 409 で断る）。
           let savedSummary = "";
-          if (asksSaveMap && confirmation.isChecked) {
+          let isWithoutLoopClosure = false;
+          if (asksSaveMap) {
             const outcome = await saveMapBeforeStop();
             if (outcome === null) return;
-            savedSummary = outcome;
+            ({ summary: savedSummary, isWithoutLoopClosure } = outcome);
           }
           const sendsSelection = service.id === localizationId && action === "start";
+          const jsonHeaders = { ...headers, "Content-Type": "application/json" };
           const response = await fetch(`/api/services/${service.id}/${action}`, sendsSelection
-            ? { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(confirmedSelection) }
-            : { method: "POST", headers });
-          // 409 は、起動中の localization を止めずに起動を求めたとき。選択は変えずに、止めてからやり直せるようにする。
-          if (response.status === 409) { message.textContent = `${verb}できません。${labels[service.id] ?? service.id}が稼働中です。先に停止してください。`; return; }
+            ? { method: "POST", headers: jsonHeaders, body: JSON.stringify(confirmedSelection) }
+            : isWithoutLoopClosure ? { method: "POST", headers: jsonHeaders, body: JSON.stringify({ without_loop_closure: true }) } : { method: "POST", headers });
+          // 409 は、起動中の localization を止めずに起動を求めたとき、または止めるときに保存が済んでいないとき。
+          if (response.status === 409) {
+            message.textContent = action === "start"
+              ? `${verb}できません。${labels[service.id] ?? service.id}が稼働中です。先に停止してください。`
+              : `${verb}できません。地図の保存が成功していません。もう一度停止を押すと、保存からやり直します。`;
+            return;
+          }
           if (!response.ok) throw new Error();
           message.textContent = `${savedSummary}${verb}しました。`;
         } catch { message.textContent = `${verb}に失敗しました。状態を確認してください。`; }

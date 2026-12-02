@@ -9,6 +9,8 @@ export type SaveMapStatus = {
   message: string | null;
   /** "off" はノードがループを閉じなかったとき。数字は閉じた本数。応答が言わなければ null。 */
   loopClosures: string | null;
+  /** 応答を待つ上限を超えたとき。ノードはまだ保存を続けているかもしれない。 */
+  timedOut: boolean;
   elapsedSeconds: number | null;
 };
 
@@ -16,7 +18,9 @@ export const saveMapPollIntervalMilliseconds = 2000;
 // 状態を続けて取れなかったら、待つのをやめる（止めはしない）。
 export const saveMapMaxConsecutivePollFailures = 5;
 
-export const saveMapCheckboxLabel = "ループクロージャ付きで保存してから止める";
+export const saveMapStopLabel = "ループクロージャ付きで保存してから止める";
+export const saveMapFlowNotice = "止める前に、ループクロージャ付きで保存します（save_map）。保存が成功してから止めます。";
+export const saveMapTimeoutWarning = "時間切れです。ノードは保存を続けている可能性があります。今止めると、停止時の保存（制限 45 秒）に切り替わり、ループ閉じ込みの途中なら、その前の段階の地図が残ります。";
 export const saveMapRequirementNotice = "ループ閉じ込みは、設定ファイルの loop_closure_enabled が true のときだけ行われます。";
 export const saveMapWaitNotice = "保存の間は位置も状態も出ません（数分かかります）。機体を止めてから実行してください。保存が終わるまで止めません。";
 export const loopClosureOffNotice = "ループ閉じ込みは行われませんでした（設定の loop_closure_enabled が false です）。";
@@ -36,6 +40,7 @@ export function parseSaveMapStatus(value: unknown): SaveMapStatus | null {
   const loopClosures = record["loop_closures"];
   const elapsedSeconds = record["elapsed_seconds"];
   return {
+    timedOut: record["timed_out"] === true,
     state: record["state"],
     message: typeof message === "string" ? message : null,
     loopClosures: typeof loopClosures === "string" ? loopClosures : null,

@@ -4,9 +4,9 @@ import { describeSaveMapOutcome, describeSaveMapProgress, describeSaveMapRow, fi
 describe("parseSaveMapStatus", () => {
   test("service-manager の値を読む", () => {
     expect(parseSaveMapStatus({ state: "succeeded", message: "saved; loop closures: 2", loop_closures: "2", elapsed_seconds: 12 }))
-      .toEqual({ state: "succeeded", message: "saved; loop closures: 2", loopClosures: "2", elapsedSeconds: 12 });
+      .toEqual({ state: "succeeded", message: "saved; loop closures: 2", loopClosures: "2", timedOut: false, elapsedSeconds: 12 });
     expect(parseSaveMapStatus({ state: "idle", message: null, loop_closures: null, elapsed_seconds: null }))
-      .toEqual({ state: "idle", message: null, loopClosures: null, elapsedSeconds: null });
+      .toEqual({ state: "idle", message: null, loopClosures: null, timedOut: false, elapsedSeconds: null });
   });
 
   test("形が違うものは null にする", () => {
@@ -15,9 +15,16 @@ describe("parseSaveMapStatus", () => {
     }
   });
 
+  test("時間切れは timed_out が true のときだけ", () => {
+    expect(parseSaveMapStatus({ state: "failed", timed_out: true })?.timedOut).toBe(true);
+    for (const value of [false, "true", 1, null, undefined]) {
+      expect(parseSaveMapStatus({ state: "failed", timed_out: value })?.timedOut).toBe(false);
+    }
+  });
+
   test("型の違う項目は null にして、状態は残す", () => {
     expect(parseSaveMapStatus({ state: "running", message: 1, loop_closures: 4, elapsed_seconds: "3" }))
-      .toEqual({ state: "running", message: null, loopClosures: null, elapsedSeconds: null });
+      .toEqual({ state: "running", message: null, loopClosures: null, timedOut: false, elapsedSeconds: null });
     expect(parseSaveMapStatus({ state: "running", elapsed_seconds: Number.NaN })?.elapsedSeconds).toBeNull();
   });
 });
@@ -36,7 +43,7 @@ describe("findSaveMapStatus", () => {
 });
 
 describe("表示の文", () => {
-  const base = { message: null, loopClosures: null, elapsedSeconds: null };
+  const base = { message: null, loopClosures: null, timedOut: false, elapsedSeconds: null };
 
   test("進行は経過の秒を出す（無ければ出さない）", () => {
     expect(describeSaveMapProgress({ ...base, state: "running", elapsedSeconds: 42 })).toContain("経過 42 秒");

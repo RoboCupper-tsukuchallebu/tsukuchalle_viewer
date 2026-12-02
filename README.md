@@ -193,13 +193,14 @@ lightnav_sim と書き込み用 bridge を起動し、点群を購読したま�
 
 #### 止める前の save_map（ループ閉じ込み付きの保存）
 
-地図作成（`mapping`）の localization を止めるときの確認画面に、「ループクロージャ付きで保存してから止める」（既定オン）が出ます。オンのまま止めると、次の順に進みます。
+地図作成（`mapping`）の localization は、止める前に必ず `save_map` を通します（ユーザー決定 2026-12-02）。止めるときの確認画面のボタンは「ループクロージャ付きで保存してから止める」で、押すと次の順に進みます。
 
 1. service-manager が lightnav の `/localization_node/save_map`（`std_srvs/srv/Trigger`）を呼びます。コンテナの中で `docker compose exec -T localization bash -lc 'timeout -s KILL 900 ros2 service call ...'` を実行します（新しい依存は入れていません）。
 2. 保存の間、画面は 2 秒ごとに状態を読み、経過の秒数を出します。lightnav は、ループ閉じ込みの間（Mac で 3 分強）、位置も状態も出しません。**機体を止めてから**実行してください。保存の間は、このサービスの停止ボタンは押せず、API も 409 で断ります（途中で止めると、ループ閉じ込みの地図が残りません）。
 3. 成功したら、lightnav の応答（保存したキーフレーム数、ループの本数、秒数）を出し、続けて停止を送ります。lightnav は `save_map` が成功したあとの停止では保存し直さないので、ループを閉じた地図が残ります。
-4. 失敗・時間切れのときは、勝手に止めません。画面が理由を出し、「ループなしで止める」（止めると、ループ閉じ込みなしの保存になります）か「止めない」（地図作成は続きます。もう一度止めるときに、保存をやり直せます）を選ばせます。
-5. チェックを外すと、これまでどおり停止だけを送ります（ループ閉じ込みなしの保存）。localization モードの停止は変わりません。
+4. 失敗・時間切れのときは、勝手に止めません。画面が理由を出し、「ループなしで止める」（止めると、ループ閉じ込みなしの保存になります）か「止めない」（地図作成は続きます。もう一度止めるときに、保存をやり直せます）を選ばせます。時間切れのときは、「ノードは保存を続けている可能性があります。今止めると停止時の保存（45 秒）に切り替わり、ループ閉じ込みの途中なら、その前の段階の地図が残ります」という警告を添えます。
+5. 保存が済んでいる（成功した）ときは、確認画面のボタンは「停止」で、保存を繰り返さずに止めます。
+6. localization モードの停止は変わりません。
 
 - **ループ閉じ込みは、設定ファイルの `loop_closure_enabled` が `true` のときだけ行われます。** lightnav の既定は `false` です。`false` のときも `save_map` は成功しますが、応答に `loop closures: off` と出て、画面は「ループ閉じ込みは行われませんでした」と添えます。使う設定ファイル（`robot.yaml` など）で有効にしてください。
 - 待つ上限は service-manager の定数 `SAVE_MAP_TIMEOUT_SECONDS`（900 秒）です。ノードの応答がこれを超えると、呼び出しはコンテナの中で打ち切られ、失敗として扱います。**打ち切っても、ノードは保存を続けている可能性があります**（そのあとに止めると、停止時の保存の制限時間 45 秒で、最後に終わった段階の地図が残ります）。
@@ -207,7 +208,7 @@ lightnav_sim と書き込み用 bridge を起動し、点群を購読したま�
 - 保存の状態は service-manager のメモリにだけあります（service-manager を再起動すると消えます）。localization を起動・停止すると消えます。ページを開き直しても、保存中なら進行が出ます。
 - 保存を始められるのは、動いていて、モードが `mapping` と分かる localization だけです（手で起動してモードが不明なものは、409 で断ります）。
 
-API（nginx の `/api/services` の先）: `POST /services/localization/start` は本文に `{"mode": "<識別子>", "params": "<識別子>"}`（`Content-Type: application/json`、`mode` と `params` の 2 つだけ）が必須です。`POST /services/localization/stop` と他のサービスの操作は本文を付けません。`GET /services` の localization には `mode` と `params`（動いていないときは `null`）が付きます。`POST /services/localization/save_map`（本文なし）は、保存をバックグラウンドで始めて 202 を返します（動いていない・`mapping` でない・保存中は 409）。結果は `GET /services` の localization の `save_map`（`state`: `idle` / `running` / `succeeded` / `failed`、`message`、`loop_closures`（`"off"`、本数の文字列、不明は `null`）、`elapsed_seconds`）で読みます。保存中の `POST /services/localization/stop` は 409 です。以前の `localization_mapping` と `localization_localization` は無くなりました（ビューアの画面と service_manager を同じ版にしてください）。
+API（nginx の `/api/services` の先）: `POST /services/localization/start` は本文に `{"mode": "<識別子>", "params": "<識別子>"}`（`Content-Type: application/json`、`mode` と `params` の 2 つだけ）が必須です。`POST /services/localization/stop` の本文は任意で、付けるときは `{"without_loop_closure": true | false}`（`Content-Type: application/json`、この 1 つだけ）です。他のサービスの操作は本文を付けません。`GET /services` の localization には `mode` と `params`（動いていないときは `null`）が付きます。`POST /services/localization/save_map`（本文なし）は、保存をバックグラウンドで始めて 202 を返します（動いていない・`mapping` でない・保存中は 409）。結果は `GET /services` の localization の `save_map`（`state`: `idle` / `running` / `succeeded` / `failed`、`message`、`loop_closures`（`"off"`、本数の文字列、不明は `null`）、`elapsed_seconds`）で読みます。**`mapping` で動いている localization への `POST /services/localization/stop` は、直近の `save_map` が成功していなければ 409 で断ります**（本文の `error` に理由。保存中、保存が済んでいない、直近が失敗、のどれか）。直近の `save_map` が失敗・時間切れのときだけ、`{"without_loop_closure": true}` で止められます（ループ閉じ込みなしの保存になります）。保存を呼ぶ前や保存中は、このフラグがあっても 409 です。`localization` モードやモードが不明な localization、動いていない localization の停止は、これまでどおり本文なしで止まります。`save_map` の `timed_out` は、待つ上限を超えたときに `true` です。保存したあとに localization が外から（ターミナルなどで）起動し直されたときは、そのコンテナの結果ではないので、保存の状態は `idle` に戻ります。以前の `localization_mapping` と `localization_localization` は無くなりました（ビューアの画面と service_manager を同じ版にしてください）。
 
 rosbag は固定トピックを `BAGS_DIR` に記録し、停止時は SIGINT で終了を待ちます。記録には drivers のイメージが必要です。
 

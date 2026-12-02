@@ -1,8 +1,3 @@
-export type ConfirmCheckbox = {
-  label: string;
-  isCheckedByDefault: boolean;
-};
-
 export type ConfirmRequest = {
   title: string;
   /** 確認してほしい内容。1 行ずつ出す。 */
@@ -11,14 +6,6 @@ export type ConfirmRequest = {
   warnings?: string[];
   confirmLabel: string;
   cancelLabel?: string;
-  /** 確認と一緒に選ばせる項目（例: 止める前に保存する）。 */
-  checkbox?: ConfirmCheckbox;
-};
-
-export type ConfirmResult = {
-  isConfirmed: boolean;
-  /** 項目を付けなかったときは false。 */
-  isChecked: boolean;
 };
 
 /**
@@ -26,11 +13,6 @@ export type ConfirmResult = {
  * Enter キーでは送らない（ボタンを押す）。最初の焦点は取り消しに置く。
  */
 export function requestConfirmation(request: ConfirmRequest, container: HTMLElement = document.body): Promise<boolean> {
-  return requestConfirmationWithResult(request, container).then((result) => result.isConfirmed);
-}
-
-/** requestConfirmation と同じ画面で、`checkbox` を付けたときはその選びも返す。取り消したときの isChecked は使わない。 */
-export function requestConfirmationWithResult(request: ConfirmRequest, container: HTMLElement = document.body): Promise<ConfirmResult> {
   return new Promise((resolve) => {
     const overlay = document.createElement("div");
     overlay.className = "confirm-overlay";
@@ -57,22 +39,9 @@ export function requestConfirmationWithResult(request: ConfirmRequest, container
       dialog.append(lineElement);
     }
 
-    let checkboxInput: HTMLInputElement | null = null;
-    if (request.checkbox) {
-      const checkboxLabel = document.createElement("label");
-      checkboxLabel.className = "confirm-checkbox";
-      checkboxInput = document.createElement("input");
-      checkboxInput.type = "checkbox";
-      checkboxInput.dataset["control"] = "confirm-checkbox";
-      checkboxInput.checked = request.checkbox.isCheckedByDefault;
-      checkboxLabel.append(checkboxInput, ` ${request.checkbox.label}`);
-      dialog.append(checkboxLabel);
-    }
-
     const finish = (isConfirmed: boolean) => {
-      const isChecked = checkboxInput?.checked ?? false;
       overlay.remove();
-      resolve({ isConfirmed, isChecked });
+      resolve(isConfirmed);
     };
 
     const cancelButton = document.createElement("button");
