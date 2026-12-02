@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { FoxgloveClient } from "../src/connection/foxgloveClient.ts";
+import { ParameterRequestTimeoutError, type FoxgloveClient } from "../src/connection/foxgloveClient.ts";
 import type { Parameter } from "../src/connection/protocol.ts";
 import { buildTuningChangeRequest, tuningItems } from "../src/control/lightnavTuning.ts";
 import { LightnavTuningSession } from "../src/panels/parameters/lightnavTuningSession.ts";
@@ -69,8 +69,11 @@ const ordinaryReading: Parameter[] = [
 async function startedSession(stub: StubClient): Promise<LightnavTuningSession> {
   const session = new LightnavTuningSession(stub.client, () => undefined);
   session.start();
-  stub.getCalls[0]?.resolve(ordinaryReading);
-  stub.getCalls[1]?.reject(new Error("timeout"));
+  // 要求は、obstacle_monitor・controller_node・lightnav_mission・（版によって無い名前）の順。
+  stub.getCalls[0]?.resolve(ordinaryReading.slice(0, 1));
+  stub.getCalls[1]?.resolve(ordinaryReading.slice(1));
+  stub.getCalls[2]?.resolve([]);
+  stub.getCalls[3]?.reject(new Error("timeout"));
   await flush();
   return session;
 }
@@ -80,7 +83,7 @@ function changesOf(texts: Record<string, string>, current: Record<string, number
 }
 
 describe("読み直し", () => {
-  test("ロボットの版によって無い名前は別の要求で頼み、その要求が失敗しても、ほかの値は出る", async () => {
+  test("ノードごとに別の要求で頼み、ロボットの版によって無い名前はさらに別の要求にする。失敗した要求があっても、ほかの値は出る", async () => {
     // Arrange
     const stub = createStubClient();
 
@@ -88,8 +91,11 @@ describe("読み直し", () => {
     const session = await startedSession(stub);
 
     // Assert
-    expect(stub.getCalls.map((call) => call.names.length)).toEqual([10, 1]);
-    expect(stub.getCalls[1]?.names).toEqual([nameOf("memory_unobserved_max_age_s")]);
+    expect(stub.getCalls.map((call) => call.names.length)).toEqual([4, 4, 2, 1]);
+    expect(stub.getCalls[0]?.names.every((name) => name.startsWith("/obstacle_monitor."))).toBe(true);
+    expect(stub.getCalls[1]?.names.every((name) => name.startsWith("/controller_node."))).toBe(true);
+    expect(stub.getCalls[2]?.names.every((name) => name.startsWith("/lightnav_mission."))).toBe(true);
+    expect(stub.getCalls[3]?.names).toEqual([nameOf("memory_unobserved_max_age_s")]);
     expect(session.readings.get(nameOf("inflation_radius_m"))).toEqual({ value: 0.4, readAtMs: 1_000_000 });
     expect(session.readings.get(nameOf("arc_candidate_count"))?.value).toBe(15);
     expect(session.readings.has(nameOf("memory_unobserved_max_age_s"))).toBe(false);
@@ -104,13 +110,40 @@ describe("読み直し", () => {
 
     // Act
     const pending = session.readNow();
-    stub.getCalls[2]?.resolve([{ name: nameOf("w_max"), value: 0.5, type: "float64" }]);
-    stub.getCalls[3]?.resolve([]);
+    stub.getCalls[4]?.resolve([]);
+    stub.getCalls[5]?.resolve([{ name: nameOf("w_max"), value: 0.5, type: "float64" }]);
+    stub.getCalls[6]?.resolve([]);
+    stub.getCalls[7]?.resolve([]);
     await pending;
 
     // Assert
     expect(session.readings.get(nameOf("w_max"))).toEqual({ value: 0.5, readAtMs: 1_004_000 });
     expect(session.readings.get(nameOf("inflation_radius_m"))?.readAtMs).toBe(1_000_000);
+  });
+
+  test("1 つのノードが応答しなくても、ほかのノードは読み直され、止まっているノードの値だけが古くなる", async () => {
+    // Arrange
+    const stub = createStubClient();
+    const session = await startedSession(stub);
+    vi.setSystemTime(1_004_000);
+
+    // Act（controller_node の要求だけ、返事が来ない）
+    const pending = session.readNow();
+    stub.getCalls[4]?.resolve([{ name: nameOf("inflation_radius_m"), value: 0.5, type: "float64" }]);
+    stub.getCalls[6]?.resolve([{ name: nameOf("final_arrival_radius_m"), value: 0.6, type: "float64" }]);
+    stub.getCalls[7]?.resolve([]);
+    await flush();
+    vi.setSystemTime(1_008_000);
+    const secondPending = session.readNow(); // 止まっている要求は重ねて送らず、ほかは送る
+
+    // Assert
+    expect(session.readings.get(nameOf("inflation_radius_m"))).toEqual({ value: 0.5, readAtMs: 1_004_000 });
+    expect(session.readings.get(nameOf("final_arrival_radius_m"))?.value).toBe(0.6);
+    expect(session.readings.get(nameOf("w_max"))?.readAtMs).toBe(1_000_000); // 止まっているノードは古いまま
+    expect(stub.getCalls.slice(8).map((call) => call.names[0]?.split(".")[0])).toEqual(["/obstacle_monitor", "/lightnav_mission", "/obstacle_monitor"]);
+    stub.getCalls[5]?.resolve([]);
+    await pending;
+    void secondPending;
   });
 
   test("前の読み直しの返事が来るまでと、適用の返事を待っている間は、送らない", async () => {
@@ -119,7 +152,7 @@ describe("読み直し", () => {
     const session = new LightnavTuningSession(stub.client, () => undefined);
     void session.readNow();
     await session.readNow();
-    expect(stub.getCalls).toHaveLength(2);
+    expect(stub.getCalls).toHaveLength(4);
     stub.getCalls.forEach((call) => {
       call.resolve([]);
     });
@@ -130,7 +163,7 @@ describe("読み直し", () => {
     await session.readNow();
 
     // Assert
-    expect(stub.getCalls).toHaveLength(2);
+    expect(stub.getCalls).toHaveLength(4);
   });
 
   test("適用の間に始まった読み直しの古い返事で、今の値を上書きしない", async () => {
@@ -143,8 +176,10 @@ describe("読み直し", () => {
     // Act
     stub.setCalls[0]?.resolve([{ name: nameOf("w_max"), value: 0.5, type: "float64" }]);
     await pendingApply;
-    stub.getCalls[2]?.resolve([{ name: nameOf("w_max"), value: 0.4, type: "float64" }]);
-    stub.getCalls[3]?.resolve([]);
+    stub.getCalls[4]?.resolve([]);
+    stub.getCalls[5]?.resolve([{ name: nameOf("w_max"), value: 0.4, type: "float64" }]);
+    stub.getCalls[6]?.resolve([]);
+    stub.getCalls[7]?.resolve([]);
     await pendingRead;
 
     // Assert
@@ -193,7 +228,7 @@ describe("適用", () => {
     // Assert
     expect(outcome.acceptedParameterNames).toEqual([]);
     expect(session.readings.get(nameOf("w_max"))).toEqual({ value: 0.4, readAtMs: 1_000_000 });
-    expect(stub.getCalls).toHaveLength(4); // 最初の 2 つと、すぐの読み直し 2 つ
+    expect(stub.getCalls).toHaveLength(8); // 最初の 4 つと、すぐの読み直し 4 つ
   });
 
   test("応答がない・接続が切れたときは、受け付けたことにしない", async () => {
@@ -208,6 +243,25 @@ describe("適用", () => {
 
     // Assert
     expect(outcome).toEqual({ messages: ["接続が切れました。変わったかどうか分かりません"], isError: true, acceptedParameterNames: [] });
+  });
+
+  test("書き込みの時間切れは、反映された可能性を言い、受け付けたことにせず、すぐ読み直す", async () => {
+    // Arrange
+    const stub = createStubClient();
+    const session = await startedSession(stub);
+
+    // Act
+    const pending = session.apply(changesOf({ w_max: "0.5" }, { w_max: 0.4 }));
+    stub.setCalls[0]?.reject(new ParameterRequestTimeoutError());
+    const outcome = await pending;
+    await flush();
+
+    // Assert
+    expect(outcome.acceptedParameterNames).toEqual([]);
+    expect(outcome.isError).toBe(true);
+    expect(outcome.messages[0]).toContain("ロボット側では反映された可能性があります");
+    expect(outcome.messages[0]).toContain("読み直した今の値を確認してください");
+    expect(stub.getCalls).toHaveLength(8); // 自動で読み直している
   });
 
   test("書き込み用の接続が無い（閲覧先を変えている）ときは、送れない", async () => {

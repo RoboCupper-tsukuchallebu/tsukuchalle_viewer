@@ -31,6 +31,8 @@ export type TuningItem = {
   readonly fractionDigits: number;
   /** true なら、ロボットの版によっては無い名前（読めなければ「この版には無い」と出す）。 */
   readonly isOptionalOnRobot: boolean;
+  /** true なら、controller の出力は safety_gate の上限（ceiling）で頭打ちになる。画面の上限は、その上限に合わせる。 */
+  readonly isCappedBySafetyGate?: boolean;
   /** 値がこの方向に変わるとき、確認の画面に出す注意。 */
   readonly riskyChange?: { readonly direction: "increase" | "decrease"; readonly warning: string };
 };
@@ -43,8 +45,8 @@ export const tuningNodeLabels: Record<TuningNode, string> = {
 
 export const tuningNodes: readonly TuningNode[] = ["obstacle_monitor", "controller_node", "lightnav_mission"];
 
-type TuningItemSource = Omit<TuningItem, "parameterName" | "isOptionalOnRobot" | "isZeroAllowed" | "valueType" | "riskyChange"> &
-  Partial<Pick<TuningItem, "isOptionalOnRobot" | "isZeroAllowed" | "valueType" | "riskyChange">>;
+type TuningItemSource = Omit<TuningItem, "parameterName" | "isOptionalOnRobot" | "isZeroAllowed" | "valueType" | "riskyChange" | "isCappedBySafetyGate"> &
+  Partial<Pick<TuningItem, "isOptionalOnRobot" | "isZeroAllowed" | "valueType" | "riskyChange" | "isCappedBySafetyGate">>;
 
 function defineItem(source: TuningItemSource): TuningItem {
   return {
@@ -161,10 +163,11 @@ export const tuningItems: readonly TuningItem[] = [
     shortName: "v_avoid",
     label: "避けているときの速さ",
     unit: "m/s",
-    description: "避けているときの直進の速さです。線の曲がり方の限界は、旋回の最大 ÷ この速さで決まります。",
+    description: "避けているときの直進の速さです。線の曲がり方の限界は、旋回の最大 ÷ この速さで決まります。実際の指令は safety_gate の上限で頭打ちになります。",
     direction: "both",
+    isCappedBySafetyGate: true,
     minimum: 0,
-    maximum: 1,
+    maximum: 0.8,
     step: 0.05,
     fractionDigits: 2,
     riskyChange: { direction: "increase", warning: "避けているときの速さが上がります。" },
@@ -174,10 +177,11 @@ export const tuningItems: readonly TuningItem[] = [
     shortName: "w_max",
     label: "旋回の最大の速さ",
     unit: "rad/s",
-    description: "自動走行の旋回の最大です。避ける線の最大の曲がり（旋回の最大 ÷ 避けている速さ）と、経路をたどるときの旋回に効きます。",
+    description: "自動走行の旋回の最大です。避ける線の最大の曲がり（旋回の最大 ÷ 避けている速さ）と、経路をたどるときの旋回に効きます。実際の指令は safety_gate の上限で頭打ちになります。",
     direction: "both",
+    isCappedBySafetyGate: true,
     minimum: 0,
-    maximum: 2,
+    maximum: 0.6,
     step: 0.05,
     fractionDigits: 2,
     riskyChange: { direction: "increase", warning: "旋回が速くなります。" },
@@ -236,13 +240,16 @@ export function parseTuningValues(parameters: readonly Parameter[]): Map<string,
 }
 
 /**
- * 1 回の読み直しで頼む名前の組。ロボットの版によっては無い名前は、1 つずつ別に頼む
+ * 読み直しで頼む名前の組。ノードごとに別の要求にし、1 つのノードが応答しなくても、ほかのノードの値は使えるようにする。
+ * ロボットの版によっては無い名前は、さらに 1 つずつ別に頼む
  * （名前が 1 つでも無いと、そのノードの返事が空になるおそれがあるため。ほかの名前の値を巻き込まない）。
  */
 export function tuningReadRequests(): string[][] {
-  const ordinaryNames = tuningItems.filter((item) => !item.isOptionalOnRobot).map((item) => item.parameterName);
-  const optionalNames = tuningItems.filter((item) => item.isOptionalOnRobot).map((item) => [item.parameterName]);
-  return [ordinaryNames, ...optionalNames];
+  const ordinaryRequests = tuningNodes
+    .map((node) => itemsOfNode(node).filter((item) => !item.isOptionalOnRobot).map((item) => item.parameterName))
+    .filter((names) => names.length > 0);
+  const optionalRequests = tuningItems.filter((item) => item.isOptionalOnRobot).map((item) => [item.parameterName]);
+  return [...ordinaryRequests, ...optionalRequests];
 }
 
 /** 最後に読めてから staleThresholdMs.status を超えたら古い。一度も読めていなければ古い。 */
@@ -357,7 +364,8 @@ export function buildTuningChangeRequest(
       continue;
     }
     const after = roundToItemDigits(item, parseTuningInput(text) ?? before);
-    if (after !== before) {
+    // 表示の桁数で比べる（ロボットの値の桁が多くても、丸めた表示のままなら、変更として送らない）。
+    if (after !== roundToItemDigits(item, before)) {
       changes.push({ item, before, after });
     }
   }
@@ -389,6 +397,11 @@ export function judgeTuningResponse(changes: readonly TuningChange[], response: 
 /** 確認の画面の注意。実行時の変更は再起動で戻ること、危ない方向の変更、起動時の値より小さいときの拒否。 */
 export function confirmationWarnings(changes: readonly TuningChange[]): string[] {
   const warnings = ["走行中でもすぐに反映されます。", "ロボット側を起動し直すと、設定ファイルの値に戻ります（ここでの変更は保存されません）。"];
+  for (const { item } of changes) {
+    if (item.isCappedBySafetyGate === true) {
+      warnings.push(`${item.label}: 実際の指令は safety_gate の上限で頭打ちになります（ここで上げても、それ以上は出ません）。`);
+    }
+  }
   for (const { item, before, after } of changes) {
     const risky = item.riskyChange;
     if (risky !== undefined && (risky.direction === "increase" ? after > before : after < before)) {

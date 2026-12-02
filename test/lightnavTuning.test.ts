@@ -48,15 +48,27 @@ describe("項目の表", () => {
     ]);
   });
 
-  test("ロボットの版によって無い名前は、読み直しで 1 つずつ別に頼む", () => {
+  test("読み直しはノードごとに別の要求にし、ロボットの版によって無い名前はさらに 1 つずつ別に頼む", () => {
     // Arrange・Act
     const requests = tuningReadRequests();
 
     // Assert
-    expect(requests).toHaveLength(2);
+    expect(requests).toHaveLength(4);
     expect(requests[0]).not.toContain(itemNamed("memory_unobserved_max_age_s").parameterName);
     expect(requests[0]).toContain(itemNamed("inflation_radius_m").parameterName);
-    expect(requests[1]).toEqual([itemNamed("memory_unobserved_max_age_s").parameterName]);
+    expect(requests[1]).toContain(itemNamed("w_max").parameterName);
+    expect(requests[2]).toContain(itemNamed("final_arrival_radius_m").parameterName);
+    expect(requests[3]).toEqual([itemNamed("memory_unobserved_max_age_s").parameterName]);
+    for (const request of requests.slice(0, 3)) {
+      expect(new Set(request.map((name) => name.split(".")[0])).size).toBe(1);
+    }
+  });
+
+  test("w_max と v_avoid の画面の上限は、safety_gate の ceiling（0.6 rad/s・0.8 m/s）に合わせる", () => {
+    expect(itemNamed("w_max").maximum).toBe(0.6);
+    expect(itemNamed("v_avoid").maximum).toBe(0.8);
+    expect(validateTuningInput(itemNamed("w_max"), "0.61")).toContain("範囲の外です");
+    expect(validateTuningInput(itemNamed("v_avoid"), "0.8")).toBeNull();
   });
 
   test("説明に、ビューアが知らない起動時の値・設定ファイルの値を書いていない", () => {
@@ -163,6 +175,11 @@ describe("送る内容", () => {
     expect(JSON.stringify(parameters[1])).not.toContain("type");
   });
 
+  test("ロボットの値の桁が表示より多くても、丸めた表示のままなら変更として送らない", () => {
+    const request = buildTuningChangeRequest(textsOf({ inflation_radius_m: "0.42", w_max: "0.45" }), currentValuesOf({ inflation_radius_m: 0.424, w_max: 0.4 }));
+    expect(request.changes.map((change) => change.item.shortName)).toEqual(["w_max"]);
+  });
+
   test("浮動小数点の誤差は、表示の桁数に丸めて取り除く", () => {
     const request = buildTuningChangeRequest(textsOf({ inflation_radius_m: "0.30000000000000004" }), currentValuesOf({ inflation_radius_m: 0.2 }));
     expect(request.changes[0]?.after).toBe(0.3);
@@ -198,6 +215,17 @@ describe("確認の画面の注意", () => {
     expect(warnings.join("\n")).toContain("設定ファイルの値に戻ります");
   });
 
+  test("w_max・v_avoid を変えるときは、実際の指令が safety_gate の上限で頭打ちになることを、方向によらず言う", () => {
+    // Arrange
+    const request = buildTuningChangeRequest(textsOf({ w_max: "0.3", v_avoid: "0.5", arc_length_m: "3" }), currentValuesOf({ w_max: 0.4, v_avoid: 0.25, arc_length_m: 2 }));
+
+    // Act
+    const warnings = confirmationWarnings(request.changes);
+
+    // Assert
+    expect(warnings.filter((warning) => warning.includes("safety_gate の上限で頭打ち")).map((warning) => warning.split(":")[0])).toEqual(["避けているときの速さ", "旋回の最大の速さ"]);
+  });
+
   test("危ない方向に変えるときだけ、その項目の注意を足す", () => {
     // Arrange
     const request = buildTuningChangeRequest(
@@ -211,7 +239,7 @@ describe("確認の画面の注意", () => {
     // Assert
     expect(text).toContain("障害物を膨らませる幅: 膨らませる幅が小さくなります");
     expect(text).toContain("旋回の最大の速さ: 旋回が速くなります");
-    expect(text).not.toContain("避けているときの速さ: ");
+    expect(text).not.toContain("避けているときの速さが上がります");
     expect(text).not.toContain("避ける線の長さ: ");
     expect(text).toContain("起動時の値より小さいと、ロボットが受け付けません");
   });

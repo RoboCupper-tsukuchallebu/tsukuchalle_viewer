@@ -33,7 +33,8 @@ export class LightnavTuningSession {
   readonly #client: FoxgloveClient | null;
   readonly #onChange: () => void;
   readonly #unsubscribers: (() => void)[] = [];
-  #isReading = false;
+  /** 返事を待っている読み直しの要求（名前の組）。 */
+  readonly #readingRequestKeys = new Set<string>();
   /** 適用の開始と終了で増える。この間に始まった読み直しの結果は捨てる（古い値で上書きしない）。 */
   #writeGeneration = 0;
   #pollTimer: ReturnType<typeof setInterval> | undefined;
@@ -72,25 +73,34 @@ export class LightnavTuningSession {
     this.#unsubscribers.length = 0;
   }
 
-  /** 前の読み直しの返事が来るまでと、適用の返事を待っている間は、送らない。 */
+  /**
+   * 要求ごとに（ノードごとに）読み直す。前の返事が来るまでは、同じ要求を送らない（止まっているノードがあっても、
+   * ほかのノードの読み直しは続く）。適用の返事を待っている間は、どれも送らない。
+   */
   async readNow(): Promise<void> {
     const client = this.#client;
-    if (client === null || this.#isReading || this.isWaitingForResponse || !this.#isActive() || !this.isConnected || !this.isParametersAdvertised) {
+    if (client === null || this.isWaitingForResponse || !this.#isActive() || !this.isConnected || !this.isParametersAdvertised) {
       return;
     }
-    this.#isReading = true;
+    await Promise.allSettled(tuningReadRequests().map((names) => this.#readOnce(client, names)));
+  }
+
+  async #readOnce(client: FoxgloveClient, names: string[]): Promise<void> {
+    const requestKey = names.join(",");
+    if (this.#readingRequestKeys.has(requestKey)) {
+      return;
+    }
+    this.#readingRequestKeys.add(requestKey);
     const generationAtStart = this.#writeGeneration;
     try {
-      const answers = await Promise.allSettled(tuningReadRequests().map((names) => client.getParameters(names, lightnavTuningReadTimeoutMs)));
+      const parameters = await client.getParameters(names, lightnavTuningReadTimeoutMs);
       if (this.#isActive() && generationAtStart === this.#writeGeneration) {
-        for (const answer of answers) {
-          if (answer.status === "fulfilled") {
-            this.#mergeValues(parseTuningValues(answer.value));
-          }
-        }
+        this.#mergeValues(parseTuningValues(parameters));
       }
+    } catch {
+      // 読めなかった。その要求の項目の時刻はそのままにして、古くなるのを待つ。
     } finally {
-      this.#isReading = false;
+      this.#readingRequestKeys.delete(requestKey);
       if (this.#isActive()) {
         this.#onChange();
       }
@@ -163,7 +173,11 @@ export class LightnavTuningSession {
       queueMicrotask(() => {
         void this.readNow();
       });
-      return { messages: ["応答がありません"], isError: true, acceptedParameterNames: [] };
+      return {
+        messages: ["応答がありません。ロボット側では反映された可能性があります。読み直した今の値を確認してください"],
+        isError: true,
+        acceptedParameterNames: [],
+      };
     }
     if (error instanceof Error && error.message === "disconnected") {
       return { messages: ["接続が切れました。変わったかどうか分かりません"], isError: true, acceptedParameterNames: [] };
