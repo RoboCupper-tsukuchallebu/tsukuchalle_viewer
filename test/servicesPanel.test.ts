@@ -176,17 +176,19 @@ function postedPaths(fetchMock: ReturnType<typeof vi.fn>): string[] {
   return calls.filter(([, init]) => init?.method === "POST").map(([url]) => url);
 }
 
-// GET /api/services が返す localization の save_map を、呼ぶたびに saveMapStates の先頭から進める（最後の値は繰り返す）。
-function mountMappingWithSaveMap(saveMapStates: unknown[], options: { saveMapResponse?: { ok: boolean; status: number } } = {}) {
-  let polls = 0;
+const stoppedDrive = { id: "drive", running: false, started_at: null, image_tag: "example" };
+
+// GET /api/services が返す localization の save_map は、時計で進む。マウントから 2 秒ごとに saveMapStates の次の値になる（最後の値は続く）。
+// 画面の更新と保存待ちの 2 つが読むので、読んだ回数ではなく時計で決める。偽の時計（vi.useFakeTimers）のときだけ進む。
+function mountMappingWithSaveMap(saveMapStates: unknown[], options: { saveMapResponse?: { ok: boolean; status: number }; otherServices?: unknown[] } = {}) {
+  const mountedAt = Date.now();
   const fetchMock = vi.fn().mockImplementation((url: string, init?: { method?: string }) => {
     if (init?.method === "POST") {
       const response = url.endsWith("/save_map") ? options.saveMapResponse ?? { ok: true, status: 202 } : { ok: true, status: 200 };
       return Promise.resolve({ ...response, json: () => Promise.resolve({ ok: response.ok }) });
     }
-    const saveMap = saveMapStates[Math.min(polls, saveMapStates.length - 1)];
-    polls += 1;
-    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([{ ...runningMapping, save_map: saveMap }]) });
+    const saveMap = saveMapStates[Math.min(Math.floor((Date.now() - mountedAt) / 2000), saveMapStates.length - 1)];
+    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([...(options.otherServices ?? []), { ...runningMapping, save_map: saveMap }]) });
   });
   vi.stubGlobal("fetch", fetchMock);
   const panel = document.createElement("div");
@@ -194,7 +196,7 @@ function mountMappingWithSaveMap(saveMapStates: unknown[], options: { saveMapRes
   const gate = new WriteGate();
   const dispose = mountPanel(panel, { writeGate: gate } as PanelContext);
   gate.enable();
-  return { panel, fetchMock, cleanUp: () => { dispose(); panel.remove(); vi.unstubAllGlobals(); vi.useRealTimers(); document.querySelector(".confirm-overlay")?.remove(); } };
+  return { panel, fetchMock, gate, cleanUp: () => { dispose(); panel.remove(); vi.unstubAllGlobals(); vi.useRealTimers(); document.querySelector(".confirm-overlay")?.remove(); } };
 }
 
 function stopRequestBodies(fetchMock: ReturnType<typeof vi.fn>): (string | undefined)[] {
@@ -252,10 +254,11 @@ test("保存が終わるまで止めず、進行を出し、成功してから�
   confirmDialog();
   await vi.advanceTimersByTimeAsync(100);
   expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/save_map"]);
-  expect(statusText(panel)).toContain("地図を保存しています");
+  expect(statusText(panel)).toContain("地図の保存を始めました");
   expect(panel.querySelector("button")?.disabled).toBe(true);
   await vi.advanceTimersByTimeAsync(2000);
-  expect(statusText(panel)).toContain("経過 40 秒");
+  // 進行は localization の行に出る（message は、ほかのサービスの結果のために空けておく）。
+  expect(panel.querySelector('[data-control="save-map-status"]')?.textContent).toContain("経過 40 秒");
   expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/save_map"]);
   await vi.advanceTimersByTimeAsync(2000);
   expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/save_map", "/api/services/localization/stop"]);
@@ -419,5 +422,80 @@ test("保存を待つ間に localization が外から止まって idle に戻っ
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/save_map"]);
   expect(statusText(panel)).toContain("止まった可能性");
+  cleanUp();
+});
+
+test("保存を待つ間（分の単位）も、ほかのサービスの操作と定期の更新は続き、塞がるのは localization の行だけ", async () => {
+  vi.useFakeTimers();
+  const { panel, fetchMock, cleanUp } = mountMappingWithSaveMap([idleSaveMap, { ...idleSaveMap, state: "running", elapsed_seconds: 90 }], { otherServices: [stoppedDrive] });
+  await vi.advanceTimersByTimeAsync(100);
+  const [driveRow, localizationRow] = [...panel.querySelectorAll("section")];
+  localizationRow?.querySelector("button")?.click();
+  confirmDialog();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/save_map"]);
+  expect(panel.querySelectorAll("section")[1]?.querySelector("button")?.disabled).toBe(true);
+  expect(panel.querySelectorAll("section")[0]?.querySelector("button")?.disabled).toBe(false);
+  // 定期の更新は止まらない（保存待ちの読み取りとは別に、2 秒ごとに読む）。
+  const readsBefore = (fetchMock.mock.calls as [string, { method?: string } | undefined][]).filter(([, init]) => init?.method !== "POST").length;
+  await vi.advanceTimersByTimeAsync(6000);
+  const readsAfter = (fetchMock.mock.calls as [string, { method?: string } | undefined][]).filter(([, init]) => init?.method !== "POST").length;
+  expect(readsAfter - readsBefore).toBeGreaterThanOrEqual(5);
+  expect(panel.querySelector('[data-control="save-map-status"]')?.textContent).toContain("経過 90 秒");
+  // drive は、保存の途中でも確認を経て操作できる。
+  driveRow?.querySelector("button")?.click();
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("モーターはゲームパッドの Start まで動かない");
+  confirmDialog();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/save_map", "/api/services/drive/start"]);
+  expect(statusText(panel)).toContain("起動しました");
+  expect(panel.querySelectorAll("section")[1]?.querySelector("button")?.disabled).toBe(true);
+  cleanUp();
+});
+
+test("保存を待つ間に書き込みのスイッチを切ったら、保存が成功しても停止を送らない", async () => {
+  vi.useFakeTimers();
+  const { panel, fetchMock, gate, cleanUp } = mountMappingWithSaveMap([idleSaveMap, savedWithLoops]);
+  await vi.advanceTimersByTimeAsync(100);
+  panel.querySelector("button")?.click();
+  confirmDialog();
+  await vi.advanceTimersByTimeAsync(100);
+  gate.disable();
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/save_map"]);
+  expect(statusText(panel)).toContain("書き込みが無効になったので、停止していません");
+  expect(statusText(panel)).toContain("地図を保存しました");
+  cleanUp();
+});
+
+test("失敗の確認を開いている間にスイッチを切ったら、「ループなしで止める」を押しても停止を送らない", async () => {
+  vi.useFakeTimers();
+  const failed = { state: "failed", message: "boom", loop_closures: null, timed_out: false, elapsed_seconds: 30 };
+  const { panel, fetchMock, gate, cleanUp } = mountMappingWithSaveMap([idleSaveMap, failed]);
+  await vi.advanceTimersByTimeAsync(100);
+  panel.querySelector("button")?.click();
+  confirmDialog();
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("地図の保存に失敗");
+  gate.disable();
+  confirmDialog();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/save_map"]);
+  expect(statusText(panel)).toContain("書き込みが無効になったので、停止していません");
+  cleanUp();
+});
+
+test("待つ間にスイッチが切れたら、失敗の確認も出さない", async () => {
+  vi.useFakeTimers();
+  const failed = { state: "failed", message: "boom", loop_closures: null, timed_out: false, elapsed_seconds: 30 };
+  const { panel, gate, cleanUp } = mountMappingWithSaveMap([idleSaveMap, failed]);
+  await vi.advanceTimersByTimeAsync(100);
+  panel.querySelector("button")?.click();
+  confirmDialog();
+  await vi.advanceTimersByTimeAsync(100);
+  gate.disable();
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(statusText(panel)).toContain("書き込みが無効になったので、停止していません");
   cleanUp();
 });

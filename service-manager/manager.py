@@ -1,4 +1,5 @@
 """Fixed Docker Compose operations, reachable only from the local nginx proxy."""
+import ast
 import json
 import logging
 import os
@@ -35,9 +36,20 @@ SAVE_MAP_SERVICE_NAME = "/localization_node/save_map"
 SAVE_MAP_SERVICE_TYPE = "std_srvs/srv/Trigger"
 # Upper limit of the wait for the response. When it is exceeded the call is killed inside the container, but the node may keep saving.
 SAVE_MAP_TIMEOUT_SECONDS = 900
-# The outer subprocess timeout is longer than the `timeout` inside the container, so the inner one fires first and the exit code tells why.
+# `ros2 service call` waits for a service that does not exist forever (a node that failed to configure, an old image), so the call is only
+# made after the service was seen within this time. Without it the stop would be refused for the whole SAVE_MAP_TIMEOUT_SECONDS.
+SAVE_MAP_SERVICE_WAIT_SECONDS = 10
+# The outer subprocess timeout is longer than the limits inside the container, so the inner ones fire first and their exit codes tell why.
 SAVE_MAP_OUTER_MARGIN_SECONDS = 30
-TIMEOUT_KILLED_EXIT_CODE = 137
+# Exit codes of the script that runs in the container. They are the script's own, so an exit of `docker compose exec` itself
+# (for example 137 when the container is killed from outside) is never taken for a time-out.
+SERVICE_NOT_FOUND_EXIT_CODE = 3
+RESPONSE_TIMED_OUT_EXIT_CODE = 124
+SAVE_MAP_SERVICE_PROBE = (
+    "import sys, rclpy; from std_srvs.srv import Trigger; rclpy.init(); node = rclpy.create_node(\"viewer_save_map_probe\"); "
+    f"client = node.create_client(Trigger, \"{SAVE_MAP_SERVICE_NAME}\"); "
+    f"sys.exit(0 if client.wait_for_service(timeout_sec={SAVE_MAP_SERVICE_WAIT_SECONDS}) else {SERVICE_NOT_FOUND_EXIT_CODE})"
+)
 SERVICE_RESPONSE_PATTERN = re.compile(r"success=(True|False), message=(?P<quote>['\"])(?P<message>.*)(?P=quote)\)", re.DOTALL)
 LOOP_CLOSURES_PATTERN = re.compile(r"loop closures: (off|\d+)")
 # Fixed list of recorded topics (Issue #12). Only topics whose message types exist in the drivers image:
@@ -98,12 +110,21 @@ class SaveMapResult:
     is_timeout: bool = False
 
 
+def decode_python_string(quote, text):
+    """`ros2 service call` prints the response with repr(), so a newline or a quote in the message is escaped. Undo that."""
+    try:
+        decoded = ast.literal_eval(quote + text + quote)
+    except (SyntaxError, ValueError):
+        return text
+    return decoded if isinstance(decoded, str) else text
+
+
 def parse_save_map_output(output):
     """Read `success=` and `message=` from the text `ros2 service call` prints for a Trigger response."""
     match = SERVICE_RESPONSE_PATTERN.search(output)
     if match is None:
         return SaveMapResult(is_success=False, message="unexpected response from save_map")
-    message = match.group("message")
+    message = decode_python_string(match.group("quote"), match.group("message"))
     loop_closures_match = LOOP_CLOSURES_PATTERN.search(message)
     loop_closures = loop_closures_match.group(1) if loop_closures_match else None
     return SaveMapResult(is_success=match.group(1) == "True", message=message, loop_closures=loop_closures)
@@ -336,17 +357,27 @@ class Manager:
     def call_save_map(self, item):
         # `docker compose exec` skips the ENTRYPOINT, so `bash -lc` loads the ROS setup (the same way as lightnav's deploy.sh).
         # `timeout` inside the container: killing only the docker client would leave `ros2 service call` waiting for the service forever.
-        command = f'exec timeout -s KILL {SAVE_MAP_TIMEOUT_SECONDS} ros2 service call {SAVE_MAP_SERVICE_NAME} {SAVE_MAP_SERVICE_TYPE} "{{}}"'
+        # `timeout -s KILL` exits with 124 or 137 depending on the version, so both become the script's own 124.
+        command = "; ".join([
+            f"python3 -c '{SAVE_MAP_SERVICE_PROBE}' || exit $?",
+            f'timeout -s KILL {SAVE_MAP_TIMEOUT_SECONDS} ros2 service call {SAVE_MAP_SERVICE_NAME} {SAVE_MAP_SERVICE_TYPE} "{{}}"',
+            "code=$?",
+            f"if [ $code -eq 124 ] || [ $code -eq 137 ]; then exit {RESPONSE_TIMED_OUT_EXIT_CODE}; fi",
+            "exit $code",
+        ])
         arguments = self.compose(item) + ["exec", "-T", item["service"], "bash", "-lc", command]
         timeout_message = f"no response within {SAVE_MAP_TIMEOUT_SECONDS} s (the node may still be saving)"
         try:
-            completed = run(arguments, environment=self.environment(), timeout=SAVE_MAP_TIMEOUT_SECONDS + SAVE_MAP_OUTER_MARGIN_SECONDS)
+            completed = run(arguments, environment=self.environment(),
+                            timeout=SAVE_MAP_SERVICE_WAIT_SECONDS + SAVE_MAP_TIMEOUT_SECONDS + SAVE_MAP_OUTER_MARGIN_SECONDS)
         except subprocess.TimeoutExpired:
             return SaveMapResult(is_success=False, message=timeout_message, is_timeout=True)
         except subprocess.CalledProcessError as error:
             logging.error("save_map call exited with %s: %s", error.returncode, error.stderr)
-            if error.returncode == TIMEOUT_KILLED_EXIT_CODE:
+            if error.returncode == RESPONSE_TIMED_OUT_EXIT_CODE:
                 return SaveMapResult(is_success=False, message=timeout_message, is_timeout=True)
+            if error.returncode == SERVICE_NOT_FOUND_EXIT_CODE:
+                return SaveMapResult(is_success=False, message=f"save_map service not found within {SAVE_MAP_SERVICE_WAIT_SECONDS} s (the node may not be running)")
             return SaveMapResult(is_success=False, message=f"save_map call failed (exit code {error.returncode})")
         return parse_save_map_output(completed.stdout)
 
@@ -438,19 +469,22 @@ class Handler(BaseHTTPRequestHandler):
                 if parts[2] == "save_map":
                     # Only the start is under the lock. The call itself takes minutes and must not hold up the other services.
                     self.manager.start_save_map()
-                    logging.info("action %s %s started", parts[1], parts[2])
-                    self.respond(202, {"ok": True}); return
-                if (parts[1], parts[2]) == (LOCALIZATION_ID, "stop"):
+                elif (parts[1], parts[2]) == (LOCALIZATION_ID, "stop"):
                     self.manager.action(parts[1], parts[2], selection, without_loop_closure=without_loop_closure)
                 else:
                     self.manager.action(parts[1], parts[2], selection)
-            logging.info("action %s %s success", parts[1], parts[2])
-            self.respond(200, {"ok": True})
+            # The response is sent outside the lock: a slow client must not hold up the other actions.
+            if parts[2] == "save_map":
+                logging.info("action %s %s started", parts[1], parts[2])
+                self.respond(202, {"ok": True})
+            else:
+                logging.info("action %s %s success", parts[1], parts[2])
+                self.respond(200, {"ok": True})
         except InvalidRequestError as error:
             self.respond(400, {"error": str(error)})
         except ConflictError as error:
             self.respond(409, {"error": str(error)})
-        except (subprocess.SubprocessError, OSError, ValueError):
+        except (subprocess.SubprocessError, OSError, ValueError, KeyError):
             logging.exception("action %s %s failed", parts[1], parts[2])
             self.respond(502, {"error": "action failed"})
 

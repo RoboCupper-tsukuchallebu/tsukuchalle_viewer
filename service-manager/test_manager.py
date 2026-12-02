@@ -327,6 +327,16 @@ class ParseSaveMapOutputTests(unittest.TestCase):
         result = manager_module.parse_save_map_output(trigger_output(success=False, message="batch optimization with loop closures failed: can't converge; retry"))
         self.assertEqual((result.is_success, result.message), (False, "batch optimization with loop closures failed: can't converge; retry"))
 
+    def test_escapes_of_the_printed_repr_are_undone(self):
+        for message, printed in (
+            ("line one\nline two", "'line one\\nline two'"),
+            ("it's \"quoted\"", "'it\\'s \"quoted\"'"),
+            ("日本語 ok", "'日本語 ok'"),
+        ):
+            with self.subTest(message=message):
+                output = f"response:\nstd_srvs.srv.Trigger_Response(success=False, message={printed})\n"
+                self.assertEqual(manager_module.parse_save_map_output(output).message, message)
+
     def test_unparseable_output_is_a_failure(self):
         for output in ("", "waiting for service to become available...", "Traceback (most recent call last):\n  boom", "success=True"):
             with self.subTest(output=output):
@@ -346,11 +356,39 @@ class SaveMapTests(unittest.TestCase):
     def test_calls_the_service_inside_the_container_with_a_timeout(self, run):
         self.start_with(run).join()
         timeout = manager_module.SAVE_MAP_TIMEOUT_SECONDS
-        run.assert_called_once_with(
-            ["docker", "compose", "--project-directory", "/tmp", "exec", "-T", "localization", "bash", "-lc",
-             f'exec timeout -s KILL {timeout} ros2 service call /localization_node/save_map std_srvs/srv/Trigger "{{}}"'],
-            environment={"PATH": "/bin"}, timeout=timeout + manager_module.SAVE_MAP_OUTER_MARGIN_SECONDS,
-        )
+        run.assert_called_once()
+        arguments, keywords = run.call_args.args[0], run.call_args.kwargs
+        self.assertEqual(arguments[:9], ["docker", "compose", "--project-directory", "/tmp", "exec", "-T", "localization", "bash", "-lc"])
+        self.assertEqual(len(arguments), 10)
+        script = arguments[9]
+        # The service is looked for first (for a short time), and only then the call is made, with its own upper limit.
+        self.assertLess(script.index("wait_for_service(timeout_sec=10)"), script.index("ros2 service call"))
+        self.assertIn('"/localization_node/save_map"', script)
+        self.assertIn(f'timeout -s KILL {timeout} ros2 service call /localization_node/save_map std_srvs/srv/Trigger "{{}}"', script)
+        self.assertEqual(keywords, {"environment": {"PATH": "/bin"}, "timeout": 10 + timeout + manager_module.SAVE_MAP_OUTER_MARGIN_SECONDS})
+        self.assertLess(timeout + 10, keywords["timeout"])
+
+    def test_the_script_is_valid_bash_and_maps_the_exit_codes(self):
+        # Run the script with stand-ins for python3, timeout and ros2 to see how it ends in each case.
+        import os, stat, tempfile
+        script = self.captured_script()
+        cases = [
+            # (python3 exit, timeout exit, expected exit of the script)
+            (0, 0, 0), (3, 0, 3), (1, 0, 1), (0, 124, 124), (0, 137, 124), (0, 1, 1),
+        ]
+        for probe_exit, call_exit, expected in cases:
+            with self.subTest(probe_exit=probe_exit, call_exit=call_exit), tempfile.TemporaryDirectory() as directory:
+                for name, code in (("python3", probe_exit), ("timeout", call_exit)):
+                    path = os.path.join(directory, name)
+                    Path(path).write_text(f"#!/bin/sh\nexit {code}\n")
+                    os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+                completed = subprocess.run(["/bin/bash", "-c", script], env={"PATH": directory + ":/usr/bin:/bin"}, capture_output=True)
+                self.assertEqual(completed.returncode, expected)
+
+    @patch.object(manager_module, "run")
+    def captured_script(self, run):
+        self.start_with(run).join()
+        return run.call_args.args[0][9]
 
     @patch.object(manager_module, "run")
     def test_success_is_kept_in_the_state(self, run):
@@ -369,7 +407,10 @@ class SaveMapTests(unittest.TestCase):
     def test_exit_code_timeout_and_crash_end_as_failures(self, run):
         cases = [
             (subprocess.TimeoutExpired("docker", 1), "no response within"),
-            (subprocess.CalledProcessError(manager_module.TIMEOUT_KILLED_EXIT_CODE, "docker"), "no response within"),
+            (subprocess.CalledProcessError(manager_module.RESPONSE_TIMED_OUT_EXIT_CODE, "docker"), "no response within"),
+            (subprocess.CalledProcessError(manager_module.SERVICE_NOT_FOUND_EXIT_CODE, "docker"), "service not found"),
+            # The container was killed from outside: not a time-out of the call.
+            (subprocess.CalledProcessError(137, "docker"), "exit code 137"),
             (subprocess.CalledProcessError(1, "docker", stderr="no such container"), "exit code 1"),
             (RuntimeError("boom"), "could not be called"),
         ]
@@ -523,6 +564,22 @@ class SaveMapRequestTests(ManagerServerTestCase):
         self.assertEqual(status, 202)
         start_save_map.assert_called_once_with()
         action.assert_not_called()
+
+    def test_key_error_in_an_action_gives_502_instead_of_dropping_the_connection(self):
+        with patch.object(self.manager, "action", side_effect=KeyError("Config")):
+            self.assertEqual(self.post("/services/localization/stop")[0], 502)
+
+    def test_the_202_is_sent_after_the_action_lock_is_released(self):
+        lock_was_free = []
+        original_respond = manager_module.Handler.respond
+        def respond(handler, status, body):
+            if status == 202:
+                lock_was_free.append(manager_module.ACTION_LOCK.acquire(blocking=False))
+                if lock_was_free[-1]: manager_module.ACTION_LOCK.release()
+            original_respond(handler, status, body)
+        with patch.object(self.manager, "start_save_map"), patch.object(manager_module.Handler, "respond", respond):
+            self.assertEqual(self.post("/services/localization/save_map")[0], 202)
+        self.assertEqual(lock_was_free, [True])
 
     def test_conflict_is_409(self):
         with patch.object(self.manager, "start_save_map", side_effect=manager_module.ConflictError("not mapping")):

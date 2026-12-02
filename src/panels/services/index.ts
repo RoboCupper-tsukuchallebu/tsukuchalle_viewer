@@ -6,7 +6,7 @@ import {
   type LocalizationSelection,
 } from "./localizationOptions.ts";
 import {
-  describeSaveMapOutcome, describeSaveMapProgress, describeSaveMapRow, findSaveMapStatus, parseSaveMapStatus, saveMapFlowNotice,
+  describeSaveMapOutcome, describeSaveMapRow, findSaveMapStatus, parseSaveMapStatus, saveMapFlowNotice,
   saveMapMaxConsecutivePollFailures, saveMapPollIntervalMilliseconds, saveMapRequirementNotice, saveMapStopLabel, saveMapTimeoutWarning,
   saveMapWaitNotice, type SaveMapStatus,
 } from "./saveMap.ts";
@@ -76,7 +76,8 @@ export function mountPanel(container: HTMLElement, context: PanelContext): () =>
   message.setAttribute("role", "status");
   const list = document.createElement("div");
   container.append(title, message, list);
-  const state = { disposed: false, busy: false, polling: false };
+  // busy は短い要求の間だけ全体を塞ぐ。savingMapStop は、地図の保存を待つ（分の単位の）間に localization の行だけを塞ぐ。
+  const state = { disposed: false, busy: false, polling: false, savingMapStop: false };
   let services: Service[] = [];
   let lastServicesJson = "";
   let localizationSelection: LocalizationSelection = defaultLocalizationSelection;
@@ -104,6 +105,7 @@ export function mountPanel(container: HTMLElement, context: PanelContext): () =>
     notice.textContent = `地図作成: ${mapOverwriteNotice}`;
     return notice;
   };
+  const isWriteStillAllowed = () => context.writeGate.isEnabled && !state.disposed;
   // 保存が終わるまで 2 秒ごとに状態を読む。画面を閉じた・状態を続けて取れないときは null（止めない）。
   const waitForSaveMap = async (): Promise<SaveMapStatus | null> => {
     let failures = 0;
@@ -117,9 +119,8 @@ export function mountPanel(container: HTMLElement, context: PanelContext): () =>
         failures = 0;
         // 待つ間に localization が外から止まると idle に戻る。結果ではないので、止めずに知らせる。
         if (status.state === "idle") return null;
+        // 進行は、定期の更新が localization の行に出す。ここでは message を書かない（ほかのサービスの結果を上書きするため）。
         if (status.state !== "running") return status;
-        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
-        if (!state.disposed) message.textContent = describeSaveMapProgress(status);
       } catch {
         failures += 1;
         if (failures >= saveMapMaxConsecutivePollFailures) return null;
@@ -127,15 +128,29 @@ export function mountPanel(container: HTMLElement, context: PanelContext): () =>
     }
     return null;
   };
+  // 保存の待ちは、localization の行だけを塞ぐ。ほかのサービスの操作と定期の更新は続ける。
+  const runSaveMapStep = async (): Promise<{ summary: string; isWithoutLoopClosure: boolean } | null> => {
+    state.savingMapStop = true; render();
+    try {
+      const outcome = await saveMapBeforeStop();
+      // 失敗のときの 2 つ目の確認のあとにも、スイッチを確かめ直す。
+      if (outcome !== null && !isWriteStillAllowed()) { message.textContent = `${outcome.summary}書き込みが無効になったので、停止していません。`; return null; }
+      return outcome;
+    } catch { message.textContent = "地図の保存の要求に失敗しました。状態を確認してください。停止はしていません。"; return null; }
+    finally { state.savingMapStop = false; render(); void refresh(); }
+  };
   // 止める前の保存。止めてよければ、画面に出す結果の文と、ループなしで止めるか（失敗のあとにそう選んだとき）を返す。止めないなら null。
   const saveMapBeforeStop = async (): Promise<{ summary: string; isWithoutLoopClosure: boolean } | null> => {
     message.textContent = "地図の保存を始めます。";
     const start = await fetch(`/api/services/${localizationId}/save_map`, { method: "POST", headers });
     if (!start.ok) { message.textContent = "地図の保存を始められません。状態を確認してください。停止はしていません。"; return null; }
-    message.textContent = describeSaveMapProgress({ state: "running", message: null, loopClosures: null, timedOut: false, elapsedSeconds: 0 });
+    message.textContent = "地図の保存を始めました。進行は localization の行に出ます。";
+    await refresh();
     const status = await waitForSaveMap();
     if (status === null) { message.textContent = "保存の状態を取得できません（localization が止まった可能性があります）。停止はしていません。サービスの状態を確認してください。"; return null; }
     const outcome = describeSaveMapOutcome(status);
+    // 待つ間（分の単位）にスイッチが切られたら、そのあとの確認も停止も出さない。
+    if (!isWriteStillAllowed()) { message.textContent = `${outcome} 書き込みが無効になったので、停止していません。`; return null; }
     if (status.state === "succeeded") return { summary: `${outcome} `, isWithoutLoopClosure: false };
     const isStopAnyway = await requestConfirmation({
       title: "地図の保存に失敗", lines: [outcome, "止めると、ループ閉じ込みなしの保存になります。止めますか。"], confirmLabel: "ループなしで止める", cancelLabel: "止めない",
@@ -157,7 +172,7 @@ export function mountPanel(container: HTMLElement, context: PanelContext): () =>
       button.textContent = verb;
       const saveMapStatus = service.id === localizationId ? parseSaveMapStatus(service.save_map) : null;
       // 保存の途中で止めると、ループ閉じ込みの地図が残らない（サーバも 409 で断る）。
-      button.disabled = !context.writeGate.isEnabled || state.busy || (service.running && saveMapStatus?.state === "running");
+      button.disabled = !context.writeGate.isEnabled || state.busy || (service.running && saveMapStatus?.state === "running") || (service.id === localizationId && state.savingMapStop);
       button.addEventListener("click", () => { void (async () => {
         if (!context.writeGate.isEnabled || state.busy) return;
         // 確認画面を開いている間に選択が変わっても、確認した内容をそのまま送る。
@@ -169,17 +184,20 @@ export function mountPanel(container: HTMLElement, context: PanelContext): () =>
         });
         // 状態は確認画面を開いている間にも変わる。
         // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
-        if (!confirmed || !context.writeGate.isEnabled || state.disposed || state.busy) return;
+        if (!confirmed || !context.writeGate.isEnabled || state.disposed || state.busy || (asksSaveMap && state.savingMapStop)) return;
+        // 地図作成の停止は、保存を必ず先に挟む（サーバも、保存が成功するまで 409 で断る）。
+        let savedSummary = "";
+        let isWithoutLoopClosure = false;
+        if (asksSaveMap) {
+          const outcome = await runSaveMapStep();
+          if (outcome === null) return;
+          ({ summary: savedSummary, isWithoutLoopClosure } = outcome);
+        }
+        // 保存を待つ間に、ほかの操作が全体を塞いでいることがある。
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+        if (state.busy) { message.textContent = `${savedSummary}ほかの操作の途中なので、まだ${verb}していません。もう一度${verb}を押してください。`; return; }
         state.busy = true; render();
         try {
-          // 地図作成の停止は、保存を必ず先に挟む（サーバも、保存が成功するまで 409 で断る）。
-          let savedSummary = "";
-          let isWithoutLoopClosure = false;
-          if (asksSaveMap) {
-            const outcome = await saveMapBeforeStop();
-            if (outcome === null) return;
-            ({ summary: savedSummary, isWithoutLoopClosure } = outcome);
-          }
           const sendsSelection = service.id === localizationId && action === "start";
           const jsonHeaders = { ...headers, "Content-Type": "application/json" };
           const response = await fetch(`/api/services/${service.id}/${action}`, sendsSelection

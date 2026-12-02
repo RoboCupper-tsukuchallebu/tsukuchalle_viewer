@@ -63,7 +63,7 @@ test("幅 360 px で地図作成の停止は保存の流れで確認を出し、
     const request = route.request();
     if (request.method() === "POST") {
       posted.push(new URL(request.url()).pathname);
-      if (request.url().endsWith("/save_map")) { saveMapState = "running"; setTimeout(() => { saveMapState = "succeeded"; }, 1000); await route.fulfill({ status: 202, json: { ok: true } }); }
+      if (request.url().endsWith("/save_map")) { saveMapState = "running"; setTimeout(() => { saveMapState = "succeeded"; }, 3000); await route.fulfill({ status: 202, json: { ok: true } }); }
       else await route.fulfill({ json: { ok: true } });
     } else {
       await route.fulfill({ json: [localization()] });
@@ -81,7 +81,7 @@ test("幅 360 px で地図作成の停止は保存の流れで確認を出し、
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   expect(posted).toEqual([]);
   await confirm.click();
-  await expect(page.getByRole("main").locator('[role="status"]')).toContainText("地図を保存しています");
+  await expect(page.locator('[data-control="save-map-status"]')).toContainText("地図を保存しています");
   await expect.poll(() => posted, { timeout: 10_000 }).toEqual(["/api/services/localization/save_map", "/api/services/localization/stop"]);
   await expect(page.locator('[data-control="stop"]')).toBeInViewport();
 });
