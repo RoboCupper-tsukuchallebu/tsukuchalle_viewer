@@ -1,14 +1,14 @@
 import { ArrowHelper, Group, Mesh, MeshBasicMaterial, SphereGeometry, Vector3 } from "three";
 import { requestConfirmation } from "../../control/confirmDialog.ts";
 import { describeInitialPose, type InitialPose } from "../../control/initialPose.ts";
-import { MissionClient } from "../../control/missionClient.ts";
+import { actionRoot, MissionClient } from "../../control/missionClient.ts";
 import { createElement } from "../../layout/dom.ts";
 import type { MountPanel } from "../../layout/panelContext.ts";
 import { topicNames } from "../../config.ts";
 import { localizationSummary } from "../status/statusData.ts";
 import { addOverlay, getLastKnownRobotHeight, getMapHeightAt, isInitialPoseMode, onInitialPoseModeChange, onInitialPosePick, setInitialPoseMode } from "../3d/viewApi.ts";
 import { applyPick, describeLastPoseHeight, emptyPoseFormState, parsePoseForm, refreshHeightForPosition, type PoseFormState } from "./poseForm.ts";
-import { findSendBlocker, resetWarnings } from "./sendGuard.ts";
+import { findSendBlocker, resetWarnings, sendBlockReasons } from "./sendGuard.ts";
 import "./initialPose.css";
 
 const markerColor = 0x44ff88;
@@ -67,8 +67,10 @@ export const mountPanel: MountPanel = (container, context) => {
   const yaw = numberInput("1");
   const zSource = createElement("p", "initial-pose-z-source");
   zSource.dataset["control"] = "initial-pose-z-source";
-  const validation = createElement("p");
-  validation.dataset["control"] = "initial-pose-validation";
+  // 送信ボタンが押せない理由（複数なら全部）。ボタンの直前に文字で出す。
+  const blockers = createElement("ul", "initial-pose-blockers");
+  blockers.dataset["control"] = "initial-pose-blockers";
+  blockers.setAttribute("role", "status");
   const sendButton = createElement("button", undefined, "初期位置を送信…");
   sendButton.type = "button";
   sendButton.dataset["control"] = "initial-pose-send";
@@ -82,7 +84,7 @@ export const mountPanel: MountPanel = (container, context) => {
   yawSpecified.dataset["control"] = "initial-pose-yaw-specified";
   container.append(heading, hint, modeButton, labeledInput("x (m) ", x, "initial-pose-x"), labeledInput("y (m) ", y, "initial-pose-y"),
     labeledInput("z (m) ", z, "initial-pose-z"), zSource, yawLabel, labeledInput("yaw (度。+x が 0、反時計回り) ", yaw, "initial-pose-yaw"),
-    validation, sendButton, result, localization);
+    blockers, sendButton, result, localization);
 
   const overlay = new Group();
   const releaseOverlay = addOverlay(overlay);
@@ -114,11 +116,17 @@ export const mountPanel: MountPanel = (container, context) => {
     const parsed = parsePoseForm(draft);
     clearOverlay(overlay);
     if (parsed.isValid) renderPreview(parsed.pose);
-    validation.textContent = parsed.isValid ? "" : parsed.reason;
+    const reasons = sendBlockReasons({
+      isWriteEnabled: context.writeGate.isEnabled,
+      isWritingConnected: context.connections.writing?.state === "connected",
+      inputProblem: parsed.isValid ? undefined : parsed.reason,
+      isSending,
+      missionBlocker: findSendBlocker(context.topicStore),
+    });
+    blockers.replaceChildren(...reasons.map((reason) => createElement("li", undefined, reason)));
     modeButton.textContent = isInitialPoseMode() ? "地図で設定中（押すと終了）" : "地図をクリックして設定";
     modeButton.setAttribute("aria-pressed", String(isInitialPoseMode()));
-    sendButton.disabled = isSending || !canSend() || !parsed.isValid;
-    sendButton.title = canSend() ? "" : "書き込みのスイッチを有効にすると送れます";
+    sendButton.disabled = reasons.length > 0;
     yaw.disabled = !draft.isYawSpecified;
   };
   const renderLocalization = () => {
@@ -196,6 +204,7 @@ export const mountPanel: MountPanel = (container, context) => {
     onInitialPoseModeChange(render),
     context.writeGate.subscribe(render),
     context.topicStore.subscribe(topicNames.localizationStatus, renderLocalization),
+    context.topicStore.subscribe(`${actionRoot}/feedback`, render),
   ];
   if (context.connections.writing) releases.push(context.connections.writing.on("stateChanged", render));
   writeToInputs();

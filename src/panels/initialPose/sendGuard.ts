@@ -28,3 +28,23 @@ export function resetWarnings(topicStore: TopicStore): string[] {
   if (state === undefined || state === initializingState) return [];
   return ["自己位置は INITIALIZING ではありません。初期位置を入れると位置推定がリセットされ、odom が一時止まります。"];
 }
+
+export type SendConditions = {
+  isWriteEnabled: boolean;
+  isWritingConnected: boolean;
+  /** 入力が不正なときの理由。正しければ undefined。 */
+  inputProblem: string | undefined;
+  isSending: boolean;
+  missionBlocker: string | undefined;
+};
+
+/** 送信ボタンが押せない理由を、すべて文にして返す（空なら押せる）。ボタンの近くに出す。 */
+export function sendBlockReasons(conditions: SendConditions): string[] {
+  const reasons: string[] = [];
+  if (!conditions.isWriteEnabled) reasons.push("書き込みのスイッチがオフです（上部バーで有効にしてください）");
+  if (!conditions.isWritingConnected) reasons.push("書き込み用の接続がありません");
+  if (conditions.inputProblem !== undefined) reasons.push(conditions.inputProblem);
+  if (conditions.missionBlocker !== undefined) reasons.push(conditions.missionBlocker);
+  if (conditions.isSending) reasons.push("送信中です");
+  return reasons;
+}

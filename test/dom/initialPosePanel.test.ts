@@ -101,10 +101,37 @@ describe("初期位置のパネル", () => {
     type("initial-pose-z", "40");
 
     expect(buttonControl("initial-pose-send").disabled).toBe(true);
+    expect(control("initial-pose-blockers").textContent).toContain("書き込みのスイッチがオフです");
 
     writeGate.enable();
 
     expect(buttonControl("initial-pose-send").disabled).toBe(false);
+  });
+
+  test("押せない理由が複数あるときは、ボタンの近くに全部を文字で出し、解消すると消える", () => {
+    type("initial-pose-x", "1");
+    type("initial-pose-y", "2");
+
+    const reasons = [...container.querySelectorAll('[data-control="initial-pose-blockers"] li')].map((item) => item.textContent);
+
+    expect(reasons).toHaveLength(2);
+    expect(reasons[0]).toContain("書き込みのスイッチがオフです");
+    expect(reasons[1]).toContain("z を入れてください");
+    writeGate.enable();
+    type("initial-pose-z", "40");
+    expect(control("initial-pose-blockers").textContent).toBe("");
+  });
+
+  test("書き込み用の接続が無いときは、その理由を出す", () => {
+    dispose();
+    const context = createContext();
+    (context.connections.writing as unknown as { state: string }).state = "disconnected";
+    container.replaceChildren();
+    dispose = mountPanel(container, context);
+    writeGate.enable();
+
+    expect(control("initial-pose-blockers").textContent).toContain("書き込み用の接続がありません");
+    expect(buttonControl("initial-pose-send").disabled).toBe(true);
   });
 
   test("z が空のままなら、0 を入れずに入力を求めて送れない", () => {
@@ -112,7 +139,7 @@ describe("初期位置のパネル", () => {
     type("initial-pose-x", "1");
     type("initial-pose-y", "2");
 
-    expect(control("initial-pose-validation").textContent).toContain("z を入れてください");
+    expect(control("initial-pose-blockers").textContent).toContain("z を入れてください");
     expect(buttonControl("initial-pose-send").disabled).toBe(true);
   });
 
@@ -185,9 +212,11 @@ describe("初期位置のパネル", () => {
 
     expect(document.body.querySelector(".confirm-dialog")).toBeNull();
     expect(sentRequests).toHaveLength(0);
-    expect(control("initial-pose-result").textContent).toContain("先に mission を一時停止・停止してください");
+    expect(buttonControl("initial-pose-send").disabled).toBe(true);
+    expect(control("initial-pose-blockers").textContent).toContain("先に mission を一時停止・停止してください");
 
     topicStore.put(`${actionRoot}/feedback`, { state: "PAUSED" }, 0n);
+    expect(control("initial-pose-blockers").textContent).toBe("");
     buttonControl("initial-pose-send").click();
     await flush();
     expect(document.body.querySelector(".confirm-dialog")).not.toBeNull();
