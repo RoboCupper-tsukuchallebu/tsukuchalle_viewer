@@ -101,9 +101,10 @@ export const mountPanel: MountPanel = (container, context) => {
     draft = { ...draft, x: x.value, y: y.value, z: z.value, isYawSpecified: yawSpecified.checked, yawDegrees: yaw.value };
   };
   const renderPreview = (pose: InitialPose) => {
-    clearOverlay(overlay);
     const origin = new Vector3(pose.x, pose.y, pose.z);
-    overlay.add(Object.assign(new Mesh(new SphereGeometry(markerRadius), new MeshBasicMaterial({ color: markerColor })), { position: origin }));
+    const marker = new Mesh(new SphereGeometry(markerRadius), new MeshBasicMaterial({ color: markerColor }));
+    marker.position.copy(origin);
+    overlay.add(marker);
     if (pose.yawRadians !== undefined) {
       overlay.add(new ArrowHelper(new Vector3(Math.cos(pose.yawRadians), Math.sin(pose.yawRadians), 0), origin, arrowLength, markerColor));
     }

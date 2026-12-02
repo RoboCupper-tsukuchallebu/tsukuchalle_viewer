@@ -1,0 +1,197 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { topicNames } from "../../src/config.ts";
+import type { FoxgloveClient } from "../../src/connection/foxgloveClient.ts";
+import type { ServiceDescription } from "../../src/connection/protocol.ts";
+import { setInitialPoseServiceName } from "../../src/control/initialPose.ts";
+import { WriteGate } from "../../src/control/writeGate.ts";
+import { createCdrDecoder, createCdrEncoder } from "../../src/decoding/channelDecoder.ts";
+import type { PanelContext } from "../../src/layout/panelContext.ts";
+import { TopicStore } from "../../src/store/topicStore.ts";
+import { bridgeSetInitialPoseRequestSchema, bridgeSetInitialPoseResponseSchema } from "../fixtures/bridgeSetInitialPoseSchemas.ts";
+
+let container: HTMLElement;
+let writeGate: WriteGate;
+let topicStore: TopicStore;
+let sentRequests: unknown[];
+let respond: () => Promise<{ serviceId: number; callId: number; encoding: string; payload: Uint8Array }>;
+let dispose: () => void;
+// パネルの入力はモジュールの変数に残るので、試験ごとにモジュールを読み直す。
+type ViewApi = typeof import("../../src/panels/3d/viewApi.ts");
+let viewApi: ViewApi;
+let mountPanel: typeof import("../../src/panels/initialPose/index.ts").mountPanel;
+
+function acceptedResponse(message: string, accepted = true) {
+  const payload = createCdrEncoder(bridgeSetInitialPoseResponseSchema)({ accepted, message });
+  return () => Promise.resolve({ serviceId: 1, callId: 0, encoding: "cdr", payload });
+}
+
+function createContext(): PanelContext {
+  const description: ServiceDescription = {
+    id: 1, name: setInitialPoseServiceName, type: "",
+    request: { encoding: "cdr", schemaName: "x", schemaEncoding: "ros2msg", schema: bridgeSetInitialPoseRequestSchema },
+    response: { encoding: "cdr", schemaName: "y", schemaEncoding: "ros2msg", schema: bridgeSetInitialPoseResponseSchema },
+  };
+  const writing = {
+    state: "connected",
+    services: new Map([[1, description]]),
+    on: () => () => undefined,
+    callService: (_serviceId: number, payload: Uint8Array) => {
+      sentRequests.push(createCdrDecoder(bridgeSetInitialPoseRequestSchema)(payload));
+      return respond();
+    },
+  } as unknown as FoxgloveClient;
+  return { connections: { viewing: writing, writing }, topicStore, writeGate } as unknown as PanelContext;
+}
+
+function control(name: string): HTMLElement {
+  const element = container.querySelector<HTMLElement>(`[data-control="${name}"]`);
+  if (!element) throw new Error(`要素が無い: ${name}`);
+  return element;
+}
+
+function inputControl(name: string): HTMLInputElement {
+  return control(name) as HTMLInputElement;
+}
+
+function buttonControl(name: string): HTMLButtonElement {
+  return control(name) as HTMLButtonElement;
+}
+
+function type(name: string, value: string): void {
+  const input = inputControl(name);
+  input.value = value;
+  input.dispatchEvent(new Event("input"));
+}
+
+async function flush(): Promise<void> {
+  for (let count = 0; count < 5; count += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
+function dialogButton(role: "confirm" | "cancel"): HTMLButtonElement {
+  const button = document.body.querySelector<HTMLButtonElement>(`.confirm-dialog [data-role="${role}"]`);
+  if (!button) throw new Error("確認画面が出ていない");
+  return button;
+}
+
+beforeEach(async () => {
+  vi.resetModules();
+  viewApi = await import("../../src/panels/3d/viewApi.ts");
+  ({ mountPanel } = await import("../../src/panels/initialPose/index.ts"));
+  document.body.replaceChildren();
+  container = document.createElement("div");
+  document.body.append(container);
+  writeGate = new WriteGate();
+  topicStore = new TopicStore();
+  sentRequests = [];
+  respond = acceptedResponse("initialized");
+  dispose = mountPanel(container, createContext());
+});
+
+afterEach(() => {
+  dispose();
+  viewApi.setInitialPoseMode(false);
+});
+
+describe("初期位置のパネル", () => {
+  test("書き込みスイッチが無効なら、値がそろっていても送れない", () => {
+    type("initial-pose-x", "1");
+    type("initial-pose-y", "2");
+    type("initial-pose-z", "40");
+
+    expect(buttonControl("initial-pose-send").disabled).toBe(true);
+
+    writeGate.enable();
+
+    expect(buttonControl("initial-pose-send").disabled).toBe(false);
+  });
+
+  test("z が空のままなら、0 を入れずに入力を求めて送れない", () => {
+    writeGate.enable();
+    type("initial-pose-x", "1");
+    type("initial-pose-y", "2");
+
+    expect(control("initial-pose-validation").textContent).toContain("z を入れてください");
+    expect(buttonControl("initial-pose-send").disabled).toBe(true);
+  });
+
+  test("確認画面に x, y, z, yaw が出て、取り消すと何も送らない", async () => {
+    writeGate.enable();
+    type("initial-pose-x", "1");
+    type("initial-pose-y", "2");
+    type("initial-pose-z", "40.5");
+    inputControl("initial-pose-yaw-specified").click();
+    type("initial-pose-yaw", "90");
+
+    buttonControl("initial-pose-send").click();
+    await flush();
+
+    const dialogText = document.body.querySelector(".confirm-dialog")?.textContent ?? "";
+    expect(dialogText).toContain("x: 1.00 m / y: 2.00 m / z: 40.50 m");
+    expect(dialogText).toContain("yaw: 90.0 deg");
+    expect(sentRequests).toHaveLength(0);
+    dialogButton("cancel").click();
+    await flush();
+    expect(sentRequests).toHaveLength(0);
+  });
+
+  test("確認すると送り、受理の応答を表示する。yaw 未指定は covariance[35] が負で届く", async () => {
+    writeGate.enable();
+    type("initial-pose-x", "1");
+    type("initial-pose-y", "2");
+    type("initial-pose-z", "40.5");
+
+    buttonControl("initial-pose-send").click();
+    await flush();
+    expect(document.body.querySelector(".confirm-dialog")?.textContent).toContain("未指定");
+    dialogButton("confirm").click();
+    await flush();
+
+    expect(sentRequests).toHaveLength(1);
+    const request = sentRequests[0] as { pose: { pose: { pose: { position: unknown }; covariance: Float64Array } } };
+    expect(request.pose.pose.pose.position).toEqual({ x: 1, y: 2, z: 40.5 });
+    expect(request.pose.pose.covariance[35]).toBeLessThan(0);
+    expect(control("initial-pose-result").textContent).toBe("受理されました: initialized");
+  });
+
+  test("拒否の応答は message つきで表示する", async () => {
+    respond = acceptedResponse("not active", false);
+    writeGate.enable();
+    type("initial-pose-x", "1");
+    type("initial-pose-y", "2");
+    type("initial-pose-z", "40.5");
+
+    buttonControl("initial-pose-send").click();
+    await flush();
+    dialogButton("confirm").click();
+    await flush();
+
+    expect(control("initial-pose-result").textContent).toBe("拒否されました: not active");
+  });
+
+  test("自己位置の状態を表示し、更新に追従する", () => {
+    expect(control("initial-pose-localization").textContent).toContain("データなし");
+
+    topicStore.put(topicNames.localizationStatus, { state: 1 }, 0n);
+
+    expect(control("initial-pose-localization").textContent).toContain("TRACKING");
+  });
+
+  test("地図で設定するモードは、押すと入り、パネルを閉じると終わる。クリックで位置、ドラッグで向きが入る", () => {
+    buttonControl("initial-pose-mode").click();
+    expect(viewApi.isInitialPoseMode()).toBe(true);
+
+    viewApi.notifyInitialPosePick({ x: 3, y: 4, yawRadians: undefined, groundHeight: 41.25 });
+    expect(inputControl("initial-pose-x").value).toBe("3.00");
+    expect(inputControl("initial-pose-z").value).toBe("41.25");
+    expect(inputControl("initial-pose-yaw-specified").checked).toBe(false);
+
+    viewApi.notifyInitialPosePick({ x: 3, y: 4, yawRadians: Math.PI, groundHeight: 41.25 });
+    expect(inputControl("initial-pose-yaw-specified").checked).toBe(true);
+    expect(inputControl("initial-pose-yaw").value).toBe("180.0");
+
+    dispose();
+    expect(viewApi.isInitialPoseMode()).toBe(false);
+    dispose = mountPanel(container, createContext());
+  });
+});

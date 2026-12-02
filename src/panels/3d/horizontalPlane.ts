@@ -2,7 +2,7 @@ import type { Vector } from "./transformTree.ts";
 
 export type PlanePoint = { x: number; y: number };
 const parallelTolerance = 1e-10;
-const heightRefinementCount = 4;
+const heightRefinementCount = 6;
 
 /** 光線を水平な平面 z = planeHeight に交差させる。平行・後方なら undefined。 */
 export function intersectHorizontalPlane(ray: { origin: Vector; direction: Vector }, planeHeight: number): PlanePoint | undefined {

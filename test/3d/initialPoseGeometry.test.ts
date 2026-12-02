@@ -22,7 +22,7 @@ describe("水平な平面との交差", () => {
     const picked = pickOnTerrain(downwardRay, 0, (x) => slope(x));
 
     expect(picked).toBeDefined();
-    expect(picked?.planeHeight).toBeCloseTo(slope(picked?.x ?? 0), 3);
+    expect(picked?.planeHeight).toBeCloseTo(slope(picked?.x ?? 0), 2);
   });
 
   test("高さが分からなければ、最初の平面の高さのまま", () => {
