@@ -79,7 +79,7 @@ export function getRobotPoseInMap(): RobotPoseInMap {
 export type InitialPosePick = {
   x: number;
   y: number;
-  /** ラジアン。押しただけでまだ向きを決めていないときは undefined。 */
+  /** ラジアン。押しただけでまだ向きを決めていないときは undefined（入力済みの yaw はそのまま残す）。 */
   yawRadians: number | undefined;
   /** 地図の点群から決めた高さ。点群が無い・近くに点が無いときは undefined。 */
   groundHeight: number | undefined;

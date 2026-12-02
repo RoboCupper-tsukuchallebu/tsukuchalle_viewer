@@ -82,6 +82,21 @@ describe("初期位置のクリックとドラッグ", () => {
     expect(yaws[1]).toBeCloseTo(0, 6);
   });
 
+  test("地図の高さはドラッグを始めたときに 1 回だけ求め、動かすたびには求めない", () => {
+    const heightAt = vi.fn(() => 4);
+    releases.push(registerMapHeightProvider(heightAt));
+    setInitialPoseMode(true);
+    pointer("pointerdown", 50, 50);
+    const callsAfterPress = heightAt.mock.calls.length;
+
+    pointer("pointermove", 60, 50);
+    pointer("pointermove", 80, 50);
+
+    expect(heightAt.mock.calls.length).toBe(callsAfterPress);
+    expect(picks.at(-1)?.groundHeight).toBe(4);
+    expect(picks.at(-1)?.yawRadians).toBeCloseTo(0, 6);
+  });
+
   test("上へドラッグすると +y の向き（画面の上が +y）", () => {
     setInitialPoseMode(true);
     pointer("pointerdown", 50, 50);

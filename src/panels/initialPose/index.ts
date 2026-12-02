@@ -8,13 +8,13 @@ import { topicNames } from "../../config.ts";
 import { localizationSummary } from "../status/statusData.ts";
 import { addOverlay, getLastKnownRobotHeight, getMapHeightAt, isInitialPoseMode, onInitialPoseModeChange, onInitialPosePick, setInitialPoseMode } from "../3d/viewApi.ts";
 import { applyPick, describeLastPoseHeight, emptyPoseFormState, parsePoseForm, refreshHeightForPosition, type PoseFormState } from "./poseForm.ts";
+import { findSendBlocker, resetWarnings } from "./sendGuard.ts";
 import "./initialPose.css";
 
 const markerColor = 0x44ff88;
 const markerRadius = 0.25;
 const arrowLength = 1.5;
 const timeoutMessage = "応答がありません";
-const localizationTrackingState = 1;
 
 /** タブを切り替えて開き直しても、入力を残す（ページを開き直すと消える）。 */
 let draft: PoseFormState = emptyPoseFormState();
@@ -126,8 +126,7 @@ export const mountPanel: MountPanel = (container, context) => {
   };
 
   const confirm = (pose: InitialPose): Promise<boolean> => {
-    const state = record(context.topicStore.get(topicNames.localizationStatus)?.value)["state"];
-    const warnings = state === localizationTrackingState ? ["自己位置は今 TRACKING です。初期位置を入れ直すと、推定位置が置き換わります。"] : [];
+    const warnings = resetWarnings(context.topicStore);
     const robotHeight = getLastKnownRobotHeight();
     const lines = [...describeInitialPose(pose), draft.zSource === "" ? "z: 入力した値" : `z: ${draft.zSource}`];
     if (robotHeight) lines.push(`参考: 前回の自己位置の z は ${robotHeight.z.toFixed(2)} m（${robotHeight.frame}）`);
@@ -136,7 +135,17 @@ export const mountPanel: MountPanel = (container, context) => {
   const send = async () => {
     const parsed = parsePoseForm(draft);
     if (!parsed.isValid || !canSend() || isSending) return;
+    const blocker = findSendBlocker(context.topicStore);
+    if (blocker) {
+      result.textContent = blocker;
+      return;
+    }
     if (!await confirm(parsed.pose) || !canSend()) return;
+    const blockerAfterConfirmation = findSendBlocker(context.topicStore);
+    if (blockerAfterConfirmation) {
+      result.textContent = blockerAfterConfirmation;
+      return;
+    }
     isSending = true;
     result.textContent = "送信中…";
     render();
@@ -200,7 +209,3 @@ export const mountPanel: MountPanel = (container, context) => {
     container.replaceChildren();
   };
 };
-
-function record(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === "object" ? value as Record<string, unknown> : {};
-}

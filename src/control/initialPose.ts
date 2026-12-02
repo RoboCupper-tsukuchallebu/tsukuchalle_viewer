@@ -5,7 +5,10 @@
  */
 export const setInitialPoseServiceName = "/localization_node/set_initial_pose";
 
-/** 位置合わせは時間がかかりうる（yaw 未指定だと静止スキャンの照合を待つ）ので、既定の 5 秒より長く待つ。 */
+/**
+ * 応答を待つ時間。ノードは yaw の照合の完了を待たずに accepted と message を返す（照合は応答のあとに進む）ので、通常はすぐ返る。
+ * 重い処理や通信の遅れに備えて、既定の 5 秒より長くしてある。
+ */
 export const setInitialPoseTimeoutMs = 30_000;
 
 /** 実機で使った値の対角（x, y, z, roll, pitch, yaw）。 */

@@ -23,11 +23,17 @@ describe("初期位置の入力", () => {
     expect(parsePoseForm({ ...filled, ...override }).isValid).toBe(false);
   });
 
-  test("押しただけの候補は位置を入れて yaw を未指定に戻し、地図の高さがあれば z を置き換える", () => {
-    const next = applyPick({ ...filled, isYawSpecified: true }, { x: 10, y: 20.123, yawRadians: undefined, groundHeight: 41.5 }, { z: 3, frame: "base_footprint" });
+  test("押しただけの候補は位置を入れ、入力済みの yaw の指定を保ち、地図の高さがあれば z を置き換える", () => {
+    const withYaw = { ...filled, isYawSpecified: true, yawDegrees: "37" };
 
-    expect(next).toMatchObject({ x: "10.00", y: "20.12", z: "41.50", isYawSpecified: false });
+    const next = applyPick(withYaw, { x: 10, y: 20.123, yawRadians: undefined, groundHeight: 41.5 }, { z: 3, frame: "base_footprint" });
+
+    expect(next).toMatchObject({ x: "10.00", y: "20.12", z: "41.50", isYawSpecified: true, yawDegrees: "37" });
     expect(next.zSource).toContain("地図の点群");
+  });
+
+  test("yaw を指定していなければ、押しただけでも未指定のまま", () => {
+    expect(applyPick(filled, { x: 1, y: 2, yawRadians: undefined, groundHeight: undefined }, undefined).isYawSpecified).toBe(false);
   });
 
   test("ドラッグの候補は向きを指定にして度で入れる", () => {

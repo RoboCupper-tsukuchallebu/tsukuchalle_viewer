@@ -40,3 +40,18 @@ export const bridgeSetInitialPoseRequestSchema =
   `${separator}std_msgs/Header\n${headerMessage}`;
 
 export const bridgeSetInitialPoseResponseSchema = "bool accepted\nstring message";
+
+/**
+ * 同じ型を、ros2 の完全な型名（pkg/msg/Type）で書いた形。bridge の実装によってはこちらの書き方で広告されるため、
+ * 欄の照合が型名の書き方に左右されないことを確かめるのに使う。実機の bridge の出力そのものではない（合成値）。
+ */
+export const bridgeSetInitialPoseQualifiedRequestSchema = bridgeSetInitialPoseRequestSchema
+  .replace("geometry_msgs/PoseWithCovarianceStamped pose", "geometry_msgs/msg/PoseWithCovarianceStamped pose")
+  .replace("builtin_interfaces/Time stamp", "builtin_interfaces/msg/Time stamp")
+  .replace("std_msgs/Header header", "std_msgs/msg/Header header")
+  .replace("PoseWithCovariance pose\n", "geometry_msgs/msg/PoseWithCovariance pose\n")
+  .replace("Point position\nQuaternion orientation", "geometry_msgs/msg/Point position\ngeometry_msgs/msg/Quaternion orientation")
+  .replace("Pose pose\nfloat64[36]", "geometry_msgs/msg/Pose pose\nfloat64[36]")
+  .replaceAll("MSG: builtin_interfaces/Time", "MSG: builtin_interfaces/msg/Time")
+  .replaceAll("MSG: geometry_msgs/", "MSG: geometry_msgs/msg/")
+  .replaceAll("MSG: std_msgs/Header", "MSG: std_msgs/msg/Header");

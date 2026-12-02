@@ -47,9 +47,8 @@ export function applyPick(
   fallbackHeight: { z: number; frame: string } | undefined,
 ): PoseFormState {
   const next: PoseFormState = { ...state, x: pick.x.toFixed(fractionDigits), y: pick.y.toFixed(fractionDigits) };
-  if (pick.yawRadians === undefined) {
-    next.isYawSpecified = false;
-  } else {
+  // yawRadians が無い（押しただけ）ときは、入力済みの yaw の指定を保つ。未指定に戻すのは「向きを指定する」を外す明示の操作だけ。
+  if (pick.yawRadians !== undefined) {
     next.isYawSpecified = true;
     next.yawDegrees = radiansToDegrees(pick.yawRadians).toFixed(1);
   }

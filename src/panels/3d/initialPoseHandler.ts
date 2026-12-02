@@ -8,7 +8,8 @@ const dragThresholdPixels = 6;
 /** 地図の点も TF も無いときに光線を当てる平面の高さ。 */
 const fallbackPlaneHeight = 0;
 
-type Drag = { x: number; y: number; planeHeight: number; startClientX: number; startClientY: number };
+/** groundHeight は押した時点で 1 回だけ求める（地図は最大 200 万点で、ドラッグ中に毎回は走査しない）。 */
+type Drag = { x: number; y: number; planeHeight: number; groundHeight: number | undefined; startClientX: number; startClientY: number };
 
 /**
  * 初期位置の設定モード中だけ、押した位置を初期位置にし、ドラッグで向き（押した点から離した点への向き）を決める。
@@ -47,15 +48,16 @@ export function attachInitialPoseHandler(
       return;
     }
     report("initialPose", "");
-    drag = { x: picked.x, y: picked.y, planeHeight: picked.planeHeight, startClientX: event.clientX, startClientY: event.clientY };
+    const groundHeight = getMapHeightAt(picked.x, picked.y);
+    drag = { x: picked.x, y: picked.y, planeHeight: picked.planeHeight, groundHeight, startClientX: event.clientX, startClientY: event.clientY };
     canvas.setPointerCapture(event.pointerId);
-    notifyInitialPosePick({ x: picked.x, y: picked.y, yawRadians: undefined, groundHeight: getMapHeightAt(picked.x, picked.y) });
+    notifyInitialPosePick({ x: picked.x, y: picked.y, yawRadians: undefined, groundHeight });
   };
   const pointerMove = (event: PointerEvent) => {
     if (!drag || Math.hypot(event.clientX - drag.startClientX, event.clientY - drag.startClientY) < dragThresholdPixels) return;
     const target = pickOnTerrain(rayAt(event), drag.planeHeight, () => undefined);
     if (!target) return;
-    notifyInitialPosePick({ x: drag.x, y: drag.y, yawRadians: Math.atan2(target.y - drag.y, target.x - drag.x), groundHeight: getMapHeightAt(drag.x, drag.y) });
+    notifyInitialPosePick({ x: drag.x, y: drag.y, yawRadians: Math.atan2(target.y - drag.y, target.x - drag.x), groundHeight: drag.groundHeight });
   };
   const pointerEnd = (event: PointerEvent) => {
     if (drag && canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);

@@ -1,0 +1,30 @@
+import { staleThresholdMs, topicNames } from "../../config.ts";
+import { actionRoot } from "../../control/missionClient.ts";
+import type { TopicStore } from "../../store/topicStore.ts";
+
+const initializingState = 0;
+/** mission が走っている feedback の state。PAUSED は止まっているので含めない。 */
+const runningMissionStates = ["FOLLOWING", "PLANNING"];
+
+function valueOf(value: unknown, key: string): unknown {
+  return value !== null && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined;
+}
+
+/** mission が今走っているか。feedback が古い（受信から status の閾値を超えた）ときは走っているとみなさない。 */
+export function isMissionRunning(topicStore: TopicStore): boolean {
+  const state = valueOf(topicStore.get(`${actionRoot}/feedback`)?.value, "state");
+  const age = topicStore.ageMs(`${actionRoot}/feedback`);
+  return typeof state === "string" && runningMissionStates.includes(state) && age !== undefined && age <= staleThresholdMs.status;
+}
+
+/** 送れない理由。送れるなら undefined。 */
+export function findSendBlocker(topicStore: TopicStore): string | undefined {
+  return isMissionRunning(topicStore) ? "mission が走行中です。先に mission を一時停止・停止してください" : undefined;
+}
+
+/** 確認画面に出す警告。INITIALIZING 以外では、受け付けると今の推定が消える。 */
+export function resetWarnings(topicStore: TopicStore): string[] {
+  const state = valueOf(topicStore.get(topicNames.localizationStatus)?.value, "state");
+  if (state === undefined || state === initializingState) return [];
+  return ["自己位置は INITIALIZING ではありません。初期位置を入れると位置推定がリセットされ、odom が一時止まります。"];
+}

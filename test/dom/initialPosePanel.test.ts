@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { topicNames } from "../../src/config.ts";
+import { actionRoot } from "../../src/control/missionClient.ts";
 import type { FoxgloveClient } from "../../src/connection/foxgloveClient.ts";
 import type { ServiceDescription } from "../../src/connection/protocol.ts";
 import { setInitialPoseServiceName } from "../../src/control/initialPose.ts";
@@ -152,6 +153,55 @@ describe("初期位置のパネル", () => {
     expect(request.pose.pose.pose.position).toEqual({ x: 1, y: 2, z: 40.5 });
     expect(request.pose.pose.covariance[35]).toBeLessThan(0);
     expect(control("initial-pose-result").textContent).toBe("受理されました: initialized");
+  });
+
+  test("INITIALIZING 以外の状態では、確認画面に位置推定がリセットされる警告を出す。INITIALIZING なら出さない", async () => {
+    writeGate.enable();
+    type("initial-pose-x", "1");
+    type("initial-pose-y", "2");
+    type("initial-pose-z", "40.5");
+    for (const [state, hasWarning] of [[0, false], [1, true], [2, true], [3, true], [4, true]] as const) {
+      topicStore.put(topicNames.localizationStatus, { state }, 0n);
+
+      buttonControl("initial-pose-send").click();
+      await flush();
+
+      expect(document.body.querySelector(".confirm-warning") !== null).toBe(hasWarning);
+      if (hasWarning) expect(document.body.querySelector(".confirm-warning")?.textContent).toContain("odom が一時止まります");
+      dialogButton("cancel").click();
+      await flush();
+    }
+  });
+
+  test("mission が走行中なら確認画面を出さず、送らずに一時停止・停止を促す。一時停止中や古い feedback なら送れる", async () => {
+    writeGate.enable();
+    type("initial-pose-x", "1");
+    type("initial-pose-y", "2");
+    type("initial-pose-z", "40.5");
+    topicStore.put(`${actionRoot}/feedback`, { state: "FOLLOWING" }, 0n);
+
+    buttonControl("initial-pose-send").click();
+    await flush();
+
+    expect(document.body.querySelector(".confirm-dialog")).toBeNull();
+    expect(sentRequests).toHaveLength(0);
+    expect(control("initial-pose-result").textContent).toContain("先に mission を一時停止・停止してください");
+
+    topicStore.put(`${actionRoot}/feedback`, { state: "PAUSED" }, 0n);
+    buttonControl("initial-pose-send").click();
+    await flush();
+    expect(document.body.querySelector(".confirm-dialog")).not.toBeNull();
+    dialogButton("cancel").click();
+  });
+
+  test("地図をクリックしただけでは、手で入れた yaw の指定を未指定に戻さない", () => {
+    inputControl("initial-pose-yaw-specified").click();
+    type("initial-pose-yaw", "45");
+
+    viewApi.notifyInitialPosePick({ x: 3, y: 4, yawRadians: undefined, groundHeight: undefined });
+
+    expect(inputControl("initial-pose-yaw-specified").checked).toBe(true);
+    expect(inputControl("initial-pose-yaw").value).toBe("45");
   });
 
   test("拒否の応答は message つきで表示する", async () => {

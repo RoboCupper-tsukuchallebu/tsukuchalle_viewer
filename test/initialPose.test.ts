@@ -7,7 +7,7 @@ import {
 import { MissionClient } from "../src/control/missionClient.ts";
 import { findRequestFieldProblems } from "../src/control/requestFieldCheck.ts";
 import { createCdrDecoder, createCdrEncoder } from "../src/decoding/channelDecoder.ts";
-import { bridgeSetInitialPoseRequestSchema, bridgeSetInitialPoseResponseSchema } from "./fixtures/bridgeSetInitialPoseSchemas.ts";
+import { bridgeSetInitialPoseQualifiedRequestSchema, bridgeSetInitialPoseRequestSchema, bridgeSetInitialPoseResponseSchema } from "./fixtures/bridgeSetInitialPoseSchemas.ts";
 
 const pose = { x: 12.5, y: -3, z: 41.2, yawRadians: degreesToRadians(90) };
 const diagonalIndices = [0, 7, 14, 21, 28, 35];
@@ -90,6 +90,17 @@ describe("要求の欄と schema の一致の検証", () => {
     const broken = { pose: { ...request.pose, pose: { ...request.pose.pose, pose: poseWithoutPosition } } };
 
     expect(findRequestFieldProblems(bridgeSetInitialPoseRequestSchema, broken)).toEqual(["request.pose.pose.pose.position: 要求に欄がありません"]);
+  });
+
+  test("型名を ros2 の完全な形（pkg/msg/Type）で書いた schema でも、一致する要求は問題なし、欄が足りなければ挙げる", () => {
+    const request = createInitialPoseRequest(pose);
+    expect(bridgeSetInitialPoseQualifiedRequestSchema).toContain("geometry_msgs/msg/PoseWithCovarianceStamped pose");
+    expect(bridgeSetInitialPoseQualifiedRequestSchema).toContain("MSG: std_msgs/msg/Header");
+
+    expect(findRequestFieldProblems(bridgeSetInitialPoseQualifiedRequestSchema, request)).toEqual([]);
+    expect(createCdrDecoder(bridgeSetInitialPoseQualifiedRequestSchema)(createCdrEncoder(bridgeSetInitialPoseQualifiedRequestSchema)(request))).toBeDefined();
+    const { header: _header, ...withoutHeader } = request.pose;
+    expect(findRequestFieldProblems(bridgeSetInitialPoseQualifiedRequestSchema, { pose: withoutHeader })).toEqual(["request.pose.header: 要求に欄がありません"]);
   });
 
   test("covariance の長さが 36 でなければ挙げる", () => {
