@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import fixtures from "../fixtures/rosMessages.json";
 import { createChannelDecoder } from "../../src/decoding/channelDecoder.ts";
 import { TransformTree, type TransformMessage } from "../../src/panels/3d/transformTree.ts";
-import { robotPoseInMap, displayedRobotPose, isOdometry } from "../../src/panels/3d/robotPose.ts";
+import { robotHeightInMap, robotPoseInMap, displayedRobotPose, isOdometry } from "../../src/panels/3d/robotPose.ts";
 import { getRobotPoseInMap, registerRobotPoseProvider } from "../../src/panels/3d/viewApi.ts";
 
 function decode(fixture: { schema: string; hex: string }): unknown {
@@ -49,4 +49,18 @@ it("TF がなければ odom の姿勢を表示フレームへ合成する", () =
     expect(result.position.z).toBeCloseTo(0.5 + odometry.pose.pose.position.z);
   }
   expect(displayedRobotPose(new TransformTree(), undefined, "map").isAvailable).toBe(false);
+});
+
+function transformMessage(parent: string, child: string, z: number): TransformMessage {
+  return { transforms: [{ header: { frame_id: parent }, child_frame_id: child, transform: { translation: { x: 0, y: 0, z }, rotation: { x: 0, y: 0, z: 0, w: 1 } } }] };
+}
+
+it("初期位置の z は base_footprint を先に見て、無いときだけ base_link を使う（どちらの frame かも返す）", () => {
+  const tree = new TransformTree();
+  expect(robotHeightInMap(tree, 0)).toEqual({ isAvailable: false });
+  tree.update(transformMessage("map", "base_link", 2.3), false, 0);
+  expect(robotHeightInMap(tree, 0)).toEqual({ isAvailable: true, z: 2.3, frame: "base_link" });
+  tree.update(transformMessage("map", "base_footprint", 2), false, 0);
+  expect(robotHeightInMap(tree, 0)).toEqual({ isAvailable: true, z: 2, frame: "base_footprint" });
+  expect(robotHeightInMap(tree, 1001)).toEqual({ isAvailable: false });
 });

@@ -36,7 +36,8 @@ export const topicNames = {
   missionStatus: `${followWaypointsAction}/_action/status`,
 } as const;
 
-export const frameNames = { map: "map", robot: "base_link" } as const;
+// robot は waypoint の表示などに使う車体の frame。footprint は localization の推定と初期位置の frame（localization の base_frame）。
+export const frameNames = { map: "map", robot: "base_link", footprint: "base_footprint" } as const;
 
 export const defaultPointCloud = topicNames.alignedScan;
 

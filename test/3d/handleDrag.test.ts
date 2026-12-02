@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Group, PerspectiveCamera, Vector3 } from "three";
-import { attachHandleDragHandler, dragThresholdPixels, minimumGrabRadiusPixels, pickHandle } from "../../src/panels/3d/handleDrag.ts";
+import { attachHandleDragHandler, minimumGrabRadiusPixels, pickHandle } from "../../src/panels/3d/handleDrag.ts";
+import { dragThresholdPixels } from "../../src/panels/3d/pointerThresholds.ts";
 import { TransformTree } from "../../src/panels/3d/transformTree.ts";
-import { registerDragHandles, type DragHandleOwner } from "../../src/panels/3d/viewApi.ts";
+import { registerDragHandles, setInitialPoseMode, type DragHandleOwner } from "../../src/panels/3d/viewApi.ts";
 
 const canvasRectangle = { left: 10, top: 20, width: 400, height: 400 };
 const handleRadiusMeters = 0.2;
@@ -75,6 +76,7 @@ beforeEach(() => {
   document.body.replaceChildren();
 });
 afterEach(() => {
+  setInitialPoseMode(false);
   fixture?.detach();
   release?.();
   fixture = undefined;
@@ -246,6 +248,33 @@ describe("目印をつかんで動かす", () => {
     fixture.fire("pointerdown", clientOf(fixture.camera, 0, 0));
     expect(fixture.bubbledPointerDown).toHaveBeenCalledTimes(1);
     expect(fixture.controls.enabled).toBe(true);
+  });
+
+  it("初期位置の設定モード中は、点の上でもつかまず、pointerdown を初期位置の側へ渡す", () => {
+    // Arrange
+    const owner = createOwner([{ x: 0, y: 0 }]);
+    release = registerDragHandles(owner);
+    fixture = setUp();
+    const { camera, controls, fire, bubbledPointerDown, capture } = fixture;
+    const center = clientOf(camera, 0, 0);
+    setInitialPoseMode(true);
+
+    // Act
+    fire("pointerdown", center);
+    fire("pointermove", clientOf(camera, 1, 1));
+    fire("pointerup", clientOf(camera, 1, 1));
+
+    // Assert
+    expect(bubbledPointerDown).toHaveBeenCalledTimes(1);
+    expect(controls.enabled).toBe(true);
+    expect(capture.set).not.toHaveBeenCalled();
+    expect(owner.onPreview).not.toHaveBeenCalled();
+    expect(owner.onCommit).not.toHaveBeenCalled();
+
+    // モードを抜ければ、また動かせる。
+    setInitialPoseMode(false);
+    fire("pointerdown", center, { pointerId: 2 });
+    expect(controls.enabled).toBe(false);
   });
 
   it("オーバーレイが隠れている（表示フレームへの TF が無い）ときは、つかまない", () => {

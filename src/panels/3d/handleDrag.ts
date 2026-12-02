@@ -2,10 +2,9 @@ import { Raycaster, Vector2, Vector3, type Object3D, type PerspectiveCamera } fr
 import { frameNames } from "../../config.ts";
 import { groundClick } from "./groundClick.ts";
 import type { TransformTree } from "./transformTree.ts";
-import { getDragHandles, type DragHandle, type DragHandleOwner } from "./viewApi.ts";
+import { dragThresholdPixels } from "./pointerThresholds.ts";
+import { getDragHandles, isInitialPoseMode, type DragHandle, type DragHandleOwner } from "./viewApi.ts";
 
-/** これ以上動かしたらドラッグとみなす（ピクセル）。クリックの許容（clickHandler）と同じ向きの考え方。 */
-export const dragThresholdPixels = 6;
 /** 点をつかめる最小の半径（ピクセル）。画面上で点が小さくても、指で押せる大きさにする。 */
 export const minimumGrabRadiusPixels = { mouse: 12, touch: 24 } as const;
 
@@ -105,7 +104,8 @@ export function attachHandleDragHandler(
     if (drag.isDragging) drag.owner.onCancel(drag.index);
   };
   const pointerDown = (event: PointerEvent) => {
-    if (active || event.button !== 0) return;
+    // 初期位置の設定モード中は、点の上でもつかまない（押した位置は initialPoseHandler が初期位置に使う）。
+    if (active || event.button !== 0 || isInitialPoseMode()) return;
     const owner = getDragHandles();
     const robotToMap = transformTree.lookup(frameNames.robot, frameNames.map);
     if (!owner || !robotToMap || !overlayGroup.visible) return;

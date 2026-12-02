@@ -1,9 +1,8 @@
 import { Raycaster, Vector2, type PerspectiveCamera } from "three";
 import { groundClick } from "./groundClick.ts";
 import type { TransformTree } from "./transformTree.ts";
-import { notifyGroundClick } from "./viewApi.ts";
-
-const clickTolerance = 5;
+import { dragThresholdPixels } from "./pointerThresholds.ts";
+import { isInitialPoseMode, notifyGroundClick } from "./viewApi.ts";
 
 export function attachClickHandler(
   canvas: HTMLCanvasElement,
@@ -17,7 +16,12 @@ export function attachClickHandler(
     pointer = { x: event.clientX, y: event.clientY };
   };
   const pointerUp = (event: PointerEvent) => {
-    if (!pointer || Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) > clickTolerance) {
+    // 初期位置の設定モードでは、クリックを waypoint にしない（initialPoseHandler が使う）。
+    if (isInitialPoseMode()) {
+      pointer = undefined;
+      return;
+    }
+    if (!pointer || Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) >= dragThresholdPixels) {
       pointer = undefined;
       return;
     }

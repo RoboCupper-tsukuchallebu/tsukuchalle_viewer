@@ -1,5 +1,7 @@
 import type { FoxgloveClient } from "../connection/foxgloveClient.ts";
 import { createCdrDecoder, createCdrEncoder } from "../decoding/channelDecoder.ts";
+import { createInitialPoseRequest, parseInitialPoseResponse, setInitialPoseServiceName, setInitialPoseTimeoutMs, type InitialPose, type InitialPoseResponse } from "./initialPose.ts";
+import { findRequestFieldProblems } from "./requestFieldCheck.ts";
 
 const serviceTimeoutMs = 5000;
 const goalIdBytes = 16;
@@ -23,12 +25,17 @@ export class MissionClient {
     this.client = client;
   }
 
-  async call(name: string, request: unknown, timeoutMs?: number): Promise<unknown> {
+  /** isStrict なら、送る前に要求の値が広告された schema の欄と過不足なく一致することを確かめる（不一致なら送らない）。 */
+  async call(name: string, request: unknown, timeoutMs?: number, isStrict = false): Promise<unknown> {
     const client = this.client;
     if (!client || client.state !== "connected") throw new Error("書き込み接続がありません");
     const service = [...client.services.values()].find((item) => item.name === name);
     if (!service?.request || !service.response || service.request.encoding !== "cdr" || service.response.encoding !== "cdr") {
       throw new Error(`サービスまたは型がありません: ${name}`);
+    }
+    if (isStrict) {
+      const problems = findRequestFieldProblems(service.request.schema, request);
+      if (problems.length > 0) throw new Error(`要求が bridge の schema と一致しません（送っていません）: ${problems.join(" / ")}`);
     }
     const pending = client.callService(service.id, createCdrEncoder(service.request.schema)(request));
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -60,6 +67,12 @@ export class MissionClient {
   cancel() {
     const goalInfo = { goal_id: { uuid: new Uint8Array(goalIdBytes) }, stamp: { sec: 0, nanosec: 0 } };
     return this.call(`${actionRoot}/cancel_goal`, { goal_info: goalInfo }, serviceTimeoutMs);
+  }
+
+  /** 失敗やタイムアウトは例外。応答が来たら accepted と message を返す。 */
+  async setInitialPose(pose: InitialPose): Promise<InitialPoseResponse> {
+    const request = createInitialPoseRequest(pose);
+    return parseInitialPoseResponse(await this.call(setInitialPoseServiceName, request, setInitialPoseTimeoutMs, true));
   }
 
   trigger(name: "pause" | "resume") {

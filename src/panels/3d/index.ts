@@ -3,7 +3,9 @@ import type { MountPanel } from "../../layout/panelContext.ts";
 import { createMarkerController } from "./markerController.ts";
 import { attachClickHandler } from "./clickHandler.ts";
 import { attachHandleDragHandler } from "./handleDrag.ts";
-import { attachOverlays, registerRobotPoseProvider } from "./viewApi.ts";
+import { attachInitialPoseHandler } from "./initialPoseHandler.ts";
+import { estimateGroundHeight, estimateTypicalHeight } from "./mapHeight.ts";
+import { attachOverlays, isInitialPoseMode, onInitialPoseModeChange, registerMapHeightProvider, registerRobotPoseProvider, rememberRobotHeight } from "./viewApi.ts";
 import { createCloudController } from "./cloudController.ts";
 import { createControlsForm, type ControlsForm } from "./controlsForm.ts";
 import { createFrameSelection } from "./frameSelection.ts";
@@ -16,7 +18,8 @@ import { createNavigationDebugController } from "./navigationDebugController.ts"
 import { createScene } from "./sceneSetup.ts";
 import { createStatusReporter } from "./statusReporter.ts";
 import { refreshScene } from "./sceneRefresher.ts";
-import { robotPoseInMap, type Odometry } from "./robotPose.ts";
+import { robotHeightInMap, robotPoseInMap, type Odometry } from "./robotPose.ts";
+import { frameNames } from "../../config.ts";
 import { subscribeData } from "./dataSubscriptions.ts";
 import { subscribeTransforms } from "./transformSubscription.ts";
 import { transformTreeFor } from "./transformTree.ts";
@@ -60,6 +63,8 @@ export const mountPanel: MountPanel = (container, context) => {
   const pathLayer = createPathLayer(scene, report);
   const navigationDebug = createNavigationDebugLayer(scene);
   const refresh = () => {
+    const robotHeight = robotHeightInMap(transformTree, Date.now());
+    if (robotHeight.isAvailable) rememberRobotHeight(robotHeight);
     if (form.obstacle.checked) placeObstacles();
     report("navigationTransform", navigationDebug.applyTransforms(transformTree, frameSelection.selectedFrame).join(" / "));
     refreshScene({
@@ -86,7 +91,8 @@ export const mountPanel: MountPanel = (container, context) => {
     if (!zoneFrame) obstacles.zoneGroup.visible = false;
     report("obstacleZones", zoneFrame ? placementReasons("障害物のゾーン", place(obstacles.zoneGroup, zoneFrame), zoneFrame, selectedFrame).join("") : "");
   };
-  const frameSelection = createFrameSelection(select, transformTree, refresh);
+  const frameSelection = createFrameSelection(select, transformTree, refresh, isInitialPoseMode);
+  releases.push(onInitialPoseModeChange(() => { frameSelection.update(); }));
   releases.push(createObstacleController(context, form, obstacles, refresh, report));
   releases.push(createNavigationDebugController(context, form, navigationDebug, refresh, report));
   obstacles.clear();
@@ -111,6 +117,28 @@ export const mountPanel: MountPanel = (container, context) => {
       camera,
       transformTree,
       () => frameSelection.selectedFrame,
+      report,
+    ),
+  );
+  /** 保存地図（map 座標で届いたもの）の点群。初期位置の z を決めるのに使う。 */
+  const savedMapPoints = () => {
+    const layer = clouds.layers.get("savedMap");
+    return layer?.frame === frameNames.map ? layer.pointData() : undefined;
+  };
+  releases.push(registerMapHeightProvider((x, y) => {
+    const points = savedMapPoints();
+    return points ? estimateGroundHeight(points.positions, points.count, x, y) : undefined;
+  }));
+  releases.push(
+    attachInitialPoseHandler(
+      renderer.domElement,
+      camera,
+      controls,
+      () => frameSelection.selectedFrame,
+      () => {
+        const points = savedMapPoints();
+        return points ? estimateTypicalHeight(points.positions, points.count) : undefined;
+      },
       report,
     ),
   );
