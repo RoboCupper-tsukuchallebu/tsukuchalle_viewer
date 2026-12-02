@@ -184,14 +184,32 @@ lightnav_sim と書き込み用 bridge を起動し、点群を購読したま�
 | 設定 | `outdoor_nognss` | 屋外 GNSS なし。`/config/localization_outdoor_nognss.yaml` |
 | 設定 | `indoor` | 室内。`/config/localization_indoor.yaml` |
 
-- **地図作成を選んだ localization は、止めると `data/map` の地図が上書きされます。** 画面の注意書きと、起動・停止の確認画面に出ます。停止は Compose の SIGINT と猶予時間を使い、地図の保存を待ちます（lightnav の README では、ここから止めると `save_map` は呼ばれず、ループ閉じ込みなしの地図が保存されます。ループを閉じた地図が要るときは、止める前にロボット側で `save_map` を呼んでください）。
+- **地図作成を選んだ localization は、止めると `data/map` の地図が上書きされます。** 画面の注意書きと、起動・停止の確認画面に出ます。停止は Compose の SIGINT と猶予時間を使い、地図の保存を待ちます（lightnav の README では、停止だけでは `save_map` は呼ばれず、ループ閉じ込みなしの地図が保存されます。ループを閉じた地図が要るときは、止める前に `save_map` を呼びます。次の「止める前の save_map」の画面の操作で呼べます）。
 - 画面（ブラウザ）が送るのは識別子だけです。サーバ（`service-manager/manager.py`）が許可リストで環境変数に変換し、`docker compose up -d --no-deps localization` に渡します。パスや任意の文字列は受け付けません。不正な値は 400 で拒否します。
 - 稼働中の localization に起動を求めると 409 で拒否します。モードや設定を変えるときは、先に停止してください（起動し直しで動いている地図作成が止まるのを防ぐためです）。
 - 今動いているモードと設定は、コンテナの起動引数（`mode:=`、`params_file:=`）から読み取ります。許可リストに無い値（手で起動した設定など）は「不明」と表示します。
 - 選択肢のファイルは、ロボット PC の lightnav の Compose がコンテナにマウントしているものだけが使えます。`robot.yaml` と `localization_indoor.yaml` は lightweight-nav-stack の `docker/compose.yaml` が、`localization_outdoor_nognss.yaml` は現地の `compose.override.yaml`（lightweight-nav-stack の `docker/config/field/` に例があります）がマウントします。マウントが無い設定を選ぶと、コンテナの中に設定ファイルが無いので localization は正常に動きません（起動の要求は成功と表示されることがあります）。
 - 画面の選択は、ブラウザには覚えません。ページを開き直すと既定（自己位置推定、屋外 GNSS あり）に戻ります。
 
-API（nginx の `/api/services` の先）: `POST /services/localization/start` は本文に `{"mode": "<識別子>", "params": "<識別子>"}`（`Content-Type: application/json`、`mode` と `params` の 2 つだけ）が必須です。`POST /services/localization/stop` と他のサービスの操作は本文を付けません。`GET /services` の localization には `mode` と `params`（動いていないときは `null`）が付きます。以前の `localization_mapping` と `localization_localization` は無くなりました（ビューアの画面と service_manager を同じ版にしてください）。
+#### 止める前の save_map（ループ閉じ込み付きの保存）
+
+地図作成（`mapping`）の localization は、止める前に必ず `save_map` を通します（ユーザー決定 2026-12-02）。止めるときの確認画面のボタンは「ループクロージャ付きで保存してから止める」で、押すと次の順に進みます。
+
+1. service-manager が lightnav の `/localization_node/save_map`（`std_srvs/srv/Trigger`）を呼びます。コンテナの中で `docker compose exec -T localization bash -lc 'timeout -s KILL 900 ros2 service call ...'` を実行します（新しい依存は入れていません）。
+2. 保存の間、画面は 2 秒ごとに状態を読み、経過の秒数を出します。lightnav は、ループ閉じ込みの間（Mac で 3 分強）、位置も状態も出しません。**機体を止めてから**実行してください。保存の間は、このサービスの停止ボタンは押せず、API も 409 で断ります（途中で止めると、ループ閉じ込みの地図が残りません）。
+3. 成功したら、lightnav の応答（保存したキーフレーム数、ループの本数、秒数）を出し、続けて停止を送ります。lightnav は `save_map` が成功したあとの停止では保存し直さないので、ループを閉じた地図が残ります。
+4. 失敗・時間切れのときは、勝手に止めません。画面が理由を出し、「ループなしで止める」（止めると、ループ閉じ込みなしの保存になります）か「止めない」（地図作成は続きます。もう一度止めるときに、保存をやり直せます）を選ばせます。時間切れのときは、「ノードは保存を続けている可能性があります。今止めると停止時の保存（45 秒）に切り替わり、ループ閉じ込みの途中なら、その前の段階の地図が残ります」という警告を添えます。
+5. 保存が済んでいる（成功した）ときは、確認画面のボタンは「停止」で、保存を繰り返さずに止めます。
+6. localization モードの停止は変わりません。
+
+- **ループ閉じ込みは、設定ファイルの `loop_closure_enabled` が `true` のときだけ行われます。** lightnav の既定は `false` です。`false` のときも `save_map` は成功しますが、応答に `loop closures: off` と出て、画面は「ループ閉じ込みは行われませんでした」と添えます。使う設定ファイル（`robot.yaml` など）で有効にしてください。
+- 呼ぶ前に、`/localization_node/save_map` が `SAVE_MAP_SERVICE_WAIT_SECONDS`（10 秒）以内に見つかるかを確かめます（コンテナの中の `rclpy` の `wait_for_service`）。見つからなければ（ノードが起動の途中・configure に失敗・save_map の無い古いイメージ）、すぐ失敗にします（`ros2 service call` は、サービスが無いと無期限に待つため）。失敗なので、「ループなしで止める」を選べます。
+- 待つ上限は service-manager の定数 `SAVE_MAP_TIMEOUT_SECONDS`（900 秒）です。ノードの応答がこれを超えると、呼び出しはコンテナの中で打ち切られ、失敗として扱います。時間切れは、コンテナの中の `timeout`（終了コード 124 または 137）だけを、時間切れ（`timed_out: true`）とみなします。`docker compose exec` 自体が 137 で終わった（コンテナが外から止められた）ときは、時間切れではなく失敗です。**打ち切っても、ノードは保存を続けている可能性があります**（そのあとに止めると、停止時の保存の制限時間 45 秒で、最後に終わった段階の地図が残ります）。
+- 停止の 1 回の要求の中で待たず、保存を別の要求（バックグラウンド）にしているのは、nginx の読み取りの制限（180 秒）より保存が長くなりうるためです。保存の間も、ほかのサービスの操作は待たされません（サーバは、保存の呼び出しの間、操作のロックを持ちません。画面も、塞ぐのは localization の行だけで、drive・nav などの操作と 2 秒ごとの状態の更新は続きます。保存の進行は localization の行に出ます）。
+- 保存の状態は service-manager のメモリにだけあります（service-manager を再起動すると消えます）。localization を起動・停止すると消えます。ページを開き直しても、保存中なら進行が出ます。
+- 保存を始められるのは、動いていて、モードが `mapping` と分かる localization だけです（手で起動してモードが不明なものは、409 で断ります）。
+
+API（nginx の `/api/services` の先）: `POST /services/localization/start` は本文に `{"mode": "<識別子>", "params": "<識別子>"}`（`Content-Type: application/json`、`mode` と `params` の 2 つだけ）が必須です。`POST /services/localization/stop` の本文は任意で、付けるときは `{"without_loop_closure": true | false}`（`Content-Type: application/json`、この 1 つだけ）です。他のサービスの操作は本文を付けません。`GET /services` の localization には `mode` と `params`（動いていないときは `null`）が付きます。`POST /services/localization/save_map`（本文なし）は、保存をバックグラウンドで始めて 202 を返します（動いていない・`mapping` でない・保存中は 409）。結果は `GET /services` の localization の `save_map`（`state`: `idle` / `running` / `succeeded` / `failed`、`message`、`loop_closures`（`"off"`、本数の文字列、不明は `null`）、`elapsed_seconds`）で読みます。**`mapping` で動いている localization への `POST /services/localization/stop` は、直近の `save_map` が成功していなければ 409 で断ります**（本文の `error` に理由。保存中、保存が済んでいない、直近が失敗、のどれか）。直近の `save_map` が失敗・時間切れのときだけ、`{"without_loop_closure": true}` で止められます（ループ閉じ込みなしの保存になります）。保存を呼ぶ前や保存中は、このフラグがあっても 409 です。`localization` モードやモードが不明な localization、動いていない localization の停止は、これまでどおり本文なしで止まります。`save_map` の `timed_out` は、待つ上限を超えたときに `true` です。保存したあとに localization が外から（ターミナルなどで）起動し直されたときは、そのコンテナの結果ではないので、保存の状態は `idle` に戻ります。以前の `localization_mapping` と `localization_localization` は無くなりました（ビューアの画面と service_manager を同じ版にしてください）。
 
 rosbag は固定トピックを `BAGS_DIR` に記録し、停止時は SIGINT で終了を待ちます。記録には drivers のイメージが必要です。
 

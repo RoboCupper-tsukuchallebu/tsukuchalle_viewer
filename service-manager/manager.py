@@ -1,9 +1,12 @@
 """Fixed Docker Compose operations, reachable only from the local nginx proxy."""
+import ast
 import json
 import logging
 import os
+import re
 import subprocess
 import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,6 +30,28 @@ LOCALIZATION_PARAMS_VARIABLE = "LIGHTNAV_LOCALIZATION_PARAMS"
 MODE_ARGUMENT_PREFIX = "mode:="
 PARAMS_ARGUMENT_PREFIX = "params_file:="
 MAXIMUM_REQUEST_BODY_BYTES = 256
+# Saving a map with loop closures (lightnav `~/save_map`) takes minutes: about 3 minutes for a 37-minute run on a Mac, and the robot PC
+# may be slower. nginx cuts a request after 180 s, so the save runs in a background thread and the browser reads its result from GET /services.
+SAVE_MAP_SERVICE_NAME = "/localization_node/save_map"
+SAVE_MAP_SERVICE_TYPE = "std_srvs/srv/Trigger"
+# Upper limit of the wait for the response. When it is exceeded the call is killed inside the container, but the node may keep saving.
+SAVE_MAP_TIMEOUT_SECONDS = 900
+# `ros2 service call` waits for a service that does not exist forever (a node that failed to configure, an old image), so the call is only
+# made after the service was seen within this time. Without it the stop would be refused for the whole SAVE_MAP_TIMEOUT_SECONDS.
+SAVE_MAP_SERVICE_WAIT_SECONDS = 10
+# The outer subprocess timeout is longer than the limits inside the container, so the inner ones fire first and their exit codes tell why.
+SAVE_MAP_OUTER_MARGIN_SECONDS = 30
+# Exit codes of the script that runs in the container. They are the script's own, so an exit of `docker compose exec` itself
+# (for example 137 when the container is killed from outside) is never taken for a time-out.
+SERVICE_NOT_FOUND_EXIT_CODE = 3
+RESPONSE_TIMED_OUT_EXIT_CODE = 124
+SAVE_MAP_SERVICE_PROBE = (
+    "import sys, rclpy; from std_srvs.srv import Trigger; rclpy.init(); node = rclpy.create_node(\"viewer_save_map_probe\"); "
+    f"client = node.create_client(Trigger, \"{SAVE_MAP_SERVICE_NAME}\"); "
+    f"sys.exit(0 if client.wait_for_service(timeout_sec={SAVE_MAP_SERVICE_WAIT_SECONDS}) else {SERVICE_NOT_FOUND_EXIT_CODE})"
+)
+SERVICE_RESPONSE_PATTERN = re.compile(r"success=(True|False), message=(?P<quote>['\"])(?P<message>.*)(?P=quote)\)", re.DOTALL)
+LOOP_CLOSURES_PATTERN = re.compile(r"loop closures: (off|\d+)")
 # Fixed list of recorded topics (Issue #12). Only topics whose message types exist in the drivers image:
 # lightnav_msgs (status topics) and velodyne_msgs (/velodyne_packets) are not in it.
 # A topic that nobody publishes yet is recorded from the moment it appears (ros2 bag record discovery).
@@ -62,6 +87,117 @@ class ConflictError(ValueError):
 class LocalizationSelection:
     mode: str
     params: str
+
+
+@dataclass(frozen=True)
+class SaveMapState:
+    state: str = "idle"  # idle / running / succeeded / failed
+    message: str | None = None
+    # "off" when the node did not close loops, the number of closures as text, None when the message does not say.
+    loop_closures: str | None = None
+    is_timeout: bool = False
+    started_at: float | None = None
+    finished_at: float | None = None
+    # StartedAt of the container the call was made to. A result of another (restarted) container does not count.
+    container_started_at: str | None = None
+
+
+@dataclass(frozen=True)
+class SaveMapResult:
+    is_success: bool
+    message: str
+    loop_closures: str | None = None
+    is_timeout: bool = False
+
+
+def decode_python_string(quote, text):
+    """`ros2 service call` prints the response with repr(), so a newline or a quote in the message is escaped. Undo that."""
+    try:
+        decoded = ast.literal_eval(quote + text + quote)
+    except (SyntaxError, ValueError):
+        return text
+    return decoded if isinstance(decoded, str) else text
+
+
+def parse_save_map_output(output):
+    """Read `success=` and `message=` from the text `ros2 service call` prints for a Trigger response."""
+    match = SERVICE_RESPONSE_PATTERN.search(output)
+    if match is None:
+        return SaveMapResult(is_success=False, message="unexpected response from save_map")
+    message = decode_python_string(match.group("quote"), match.group("message"))
+    loop_closures_match = LOOP_CLOSURES_PATTERN.search(message)
+    loop_closures = loop_closures_match.group(1) if loop_closures_match else None
+    return SaveMapResult(is_success=match.group(1) == "True", message=message, loop_closures=loop_closures)
+
+
+class SaveMapJob:
+    """The state of the one save_map call. Every change replaces the whole state under the lock."""
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.current = SaveMapState()
+        # Counts the calls and the resets. A call that outlives its container (stopped from outside) must not write into a newer state.
+        self.generation = 0
+
+    def try_begin(self, container_started_at=None):
+        """Return the generation of the new call, or None when a call is already running."""
+        with self.lock:
+            if self.current.state == "running":
+                return None
+            self.generation += 1
+            self.current = SaveMapState(state="running", started_at=self.clock(), container_started_at=container_started_at)
+            return self.generation
+
+    def finish(self, generation, result):
+        with self.lock:
+            if generation != self.generation:
+                return
+            self.current = SaveMapState(
+                state="succeeded" if result.is_success else "failed", message=result.message,
+                loop_closures=result.loop_closures, is_timeout=result.is_timeout, started_at=self.current.started_at, finished_at=self.clock(),
+                container_started_at=self.current.container_started_at,
+            )
+
+    def reset(self):
+        with self.lock:
+            self.generation += 1
+            self.current = SaveMapState()
+
+    def forget_other_container(self, container_started_at):
+        """Drop the state of a container that was restarted from outside (for example `docker compose up` in a terminal)."""
+        with self.lock:
+            recorded = self.current.container_started_at
+            if recorded is None or recorded == container_started_at:
+                return
+            self.generation += 1
+            self.current = SaveMapState()
+
+    def is_running(self):
+        with self.lock:
+            return self.current.state == "running"
+
+    def snapshot(self):
+        with self.lock:
+            current = self.current
+        elapsed_seconds = None
+        if current.started_at is not None:
+            elapsed_seconds = int((current.finished_at if current.finished_at is not None else self.clock()) - current.started_at)
+        return {
+            "state": current.state, "message": current.message, "loop_closures": current.loop_closures,
+            "timed_out": current.is_timeout, "elapsed_seconds": elapsed_seconds,
+        }
+
+
+def parse_stop_options(body):
+    """Validate the optional body of POST /services/localization/stop: `{"without_loop_closure": true | false}` only."""
+    try:
+        data = json.loads(body)
+    except (UnicodeDecodeError, ValueError):
+        raise InvalidRequestError("body must be a JSON object") from None
+    if not isinstance(data, dict) or set(data) != {"without_loop_closure"} or not isinstance(data["without_loop_closure"], bool):
+        raise InvalidRequestError("body must have exactly without_loop_closure (true or false)")
+    return data["without_loop_closure"]
 
 
 def parse_localization_selection(body):
@@ -123,6 +259,7 @@ class Manager:
     def __init__(self, config, environ):
         self.config = config
         self.environ = environ
+        self.save_map_job = SaveMapJob()
         for name in ("DRIVERS_DIR", "LIGHTNAV_DIR", "BAGS_DIR"):
             value = environ.get(name, "")
             if not value or not os.path.isabs(value) or not os.path.isdir(value):
@@ -140,13 +277,17 @@ class Manager:
             result[LOCALIZATION_PARAMS_VARIABLE] = LOCALIZATION_PARAMS_FILES[selection.params]
         return result
 
-    def action(self, key, action, selection=None):
+    def action(self, key, action, selection=None, *, without_loop_closure=False):
         item = self.config[key]
         if (selection is not None) != (key == LOCALIZATION_ID and action == "start"):
             raise InvalidRequestError("selection is required for localization start only")
         # "up -d" on a running container would recreate it with the new settings, which stops a mapping run without asking.
         if selection is not None and self.status(key)["running"]:
             raise ConflictError("stop localization first")
+        if key == LOCALIZATION_ID and action == "stop":
+            self.require_map_saved_before_stop(without_loop_closure)
+        elif without_loop_closure:
+            raise InvalidRequestError("without_loop_closure is for localization stop only")
         environment = self.environment(selection)
         if item.get("bag"):
             containers = run(["docker", "ps", "-a", "--filter", "name=^/bag-rec$", "--format", "{{.State}}"] ).stdout.splitlines()
@@ -163,6 +304,82 @@ class Manager:
         else:
             arguments = ["up", "-d", "--no-deps", item["service"]] if action == "start" else ["stop", item["service"]]
             run(self.compose(item) + arguments, environment=environment)
+        if key == LOCALIZATION_ID:
+            # The container is new after a start and gone after a stop, so a result of the old one no longer applies.
+            self.save_map_job.reset()
+
+    def require_map_saved_before_stop(self, without_loop_closure):
+        """A mapping localization stops only after a successful save_map (user decision 2026-12-02).
+
+        Stopping alone saves a map without loop closures, and stopping in the middle of the loop closure leaves the map of the previous stage.
+        After a failed save_map, `without_loop_closure` is the explicit way to stop anyway.
+        """
+        if self.save_map_job.is_running():
+            raise ConflictError("the map is being saved")
+        status = self.status(LOCALIZATION_ID)
+        if not status["running"] or status["mode"] != "mapping":
+            return
+        state = self.save_map_job.snapshot()["state"]
+        if state == "succeeded":
+            return
+        if state == "failed":
+            if without_loop_closure:
+                return
+            raise ConflictError("the last save_map failed: save the map again, or stop with without_loop_closure")
+        if without_loop_closure:
+            raise ConflictError("without_loop_closure is accepted only after a failed save_map")
+        raise ConflictError("save the map first: save_map has not succeeded")
+
+    def start_save_map(self):
+        """Start `~/save_map` in a background thread and return the thread. The result is read from status()."""
+        item = self.config[LOCALIZATION_ID]
+        status = self.status(LOCALIZATION_ID)
+        if not status["running"]:
+            raise ConflictError("localization is not running")
+        if status["mode"] != "mapping":
+            raise ConflictError("localization is not in mapping mode")
+        generation = self.save_map_job.try_begin(status["started_at"])
+        if generation is None:
+            raise ConflictError("the map is already being saved")
+        thread = threading.Thread(target=self.run_save_map, args=(item, generation), daemon=True)
+        thread.start()
+        return thread
+
+    def run_save_map(self, item, generation):
+        try:
+            result = self.call_save_map(item)
+        except Exception:  # The state must not stay "running" whatever went wrong.
+            logging.exception("save_map crashed")
+            result = SaveMapResult(is_success=False, message="save_map could not be called")
+        self.save_map_job.finish(generation, result)
+        logging.info("save_map %s", "success" if result.is_success else "failed")
+
+    def call_save_map(self, item):
+        # `docker compose exec` skips the ENTRYPOINT, so `bash -lc` loads the ROS setup (the same way as lightnav's deploy.sh).
+        # `timeout` inside the container: killing only the docker client would leave `ros2 service call` waiting for the service forever.
+        # `timeout -s KILL` exits with 124 or 137 depending on the version, so both become the script's own 124.
+        command = "; ".join([
+            f"python3 -c '{SAVE_MAP_SERVICE_PROBE}' || exit $?",
+            f'timeout -s KILL {SAVE_MAP_TIMEOUT_SECONDS} ros2 service call {SAVE_MAP_SERVICE_NAME} {SAVE_MAP_SERVICE_TYPE} "{{}}"',
+            "code=$?",
+            f"if [ $code -eq 124 ] || [ $code -eq 137 ]; then exit {RESPONSE_TIMED_OUT_EXIT_CODE}; fi",
+            "exit $code",
+        ])
+        arguments = self.compose(item) + ["exec", "-T", item["service"], "bash", "-lc", command]
+        timeout_message = f"no response within {SAVE_MAP_TIMEOUT_SECONDS} s (the node may still be saving)"
+        try:
+            completed = run(arguments, environment=self.environment(),
+                            timeout=SAVE_MAP_SERVICE_WAIT_SECONDS + SAVE_MAP_TIMEOUT_SECONDS + SAVE_MAP_OUTER_MARGIN_SECONDS)
+        except subprocess.TimeoutExpired:
+            return SaveMapResult(is_success=False, message=timeout_message, is_timeout=True)
+        except subprocess.CalledProcessError as error:
+            logging.error("save_map call exited with %s: %s", error.returncode, error.stderr)
+            if error.returncode == RESPONSE_TIMED_OUT_EXIT_CODE:
+                return SaveMapResult(is_success=False, message=timeout_message, is_timeout=True)
+            if error.returncode == SERVICE_NOT_FOUND_EXIT_CODE:
+                return SaveMapResult(is_success=False, message=f"save_map service not found within {SAVE_MAP_SERVICE_WAIT_SECONDS} s (the node may not be running)")
+            return SaveMapResult(is_success=False, message=f"save_map call failed (exit code {error.returncode})")
+        return parse_save_map_output(completed.stdout)
 
     def status(self, key):
         item = self.config[key]
@@ -183,14 +400,16 @@ class Manager:
         result = {"id": key, "running": running, "started_at": details["State"]["StartedAt"] if running else None, "image_tag": details["Config"]["Image"]}
         if key == LOCALIZATION_ID:
             mode, params = read_running_selection(details["Config"].get("Cmd") or []) if running else (None, None)
-            result.update(mode=mode, params=params)
+            if running:
+                self.save_map_job.forget_other_container(result["started_at"])
+            result.update(mode=mode, params=params, save_map=self.save_map_job.snapshot() if running else SaveMapJob().snapshot())
         return result
 
     @staticmethod
     def stopped_status(key):
         result = {"id": key, "running": False, "started_at": None, "image_tag": None}
         if key == LOCALIZATION_ID:
-            result.update(mode=None, params=None)
+            result.update(mode=None, params=None, save_map=SaveMapJob().snapshot())
         return result
 
 
@@ -229,28 +448,43 @@ class Handler(BaseHTTPRequestHandler):
                 logging.exception("status failed")
                 self.respond(502, {"error": "status failed"})
             return
-        if len(parts) != 3 or parts[0] != "services" or parts[1] not in self.manager.config or parts[2] not in ("start", "stop"):
+        allowed_actions = ("start", "stop", "save_map") if len(parts) > 1 and parts[1] == LOCALIZATION_ID else ("start", "stop")
+        if len(parts) != 3 or parts[0] != "services" or parts[1] not in self.manager.config or parts[2] not in allowed_actions:
             self.respond(404, {"error": "not found"}); return
         if self.command != "POST":
             self.respond(405, {"error": "method not allowed"}); return
         selection = None
+        without_loop_closure = False
         try:
             if (parts[1], parts[2]) == (LOCALIZATION_ID, "start"):
                 selection = parse_localization_selection(self.read_request_body())
+            elif (parts[1], parts[2]) == (LOCALIZATION_ID, "stop") and self.headers.get("Content-Length", "0") != "0":
+                without_loop_closure = parse_stop_options(self.read_request_body())
             elif self.headers.get("Content-Length", "0") != "0" or self.headers.get("Transfer-Encoding"):
                 raise InvalidRequestError("body not allowed")
         except InvalidRequestError as error:
             self.respond(400, {"error": str(error)}); return
         try:
             with ACTION_LOCK:
-                self.manager.action(parts[1], parts[2], selection)
-            logging.info("action %s %s success", parts[1], parts[2])
-            self.respond(200, {"ok": True})
+                if parts[2] == "save_map":
+                    # Only the start is under the lock. The call itself takes minutes and must not hold up the other services.
+                    self.manager.start_save_map()
+                elif (parts[1], parts[2]) == (LOCALIZATION_ID, "stop"):
+                    self.manager.action(parts[1], parts[2], selection, without_loop_closure=without_loop_closure)
+                else:
+                    self.manager.action(parts[1], parts[2], selection)
+            # The response is sent outside the lock: a slow client must not hold up the other actions.
+            if parts[2] == "save_map":
+                logging.info("action %s %s started", parts[1], parts[2])
+                self.respond(202, {"ok": True})
+            else:
+                logging.info("action %s %s success", parts[1], parts[2])
+                self.respond(200, {"ok": True})
         except InvalidRequestError as error:
             self.respond(400, {"error": str(error)})
         except ConflictError as error:
             self.respond(409, {"error": str(error)})
-        except (subprocess.SubprocessError, OSError, ValueError):
+        except (subprocess.SubprocessError, OSError, ValueError, KeyError):
             logging.exception("action %s %s failed", parts[1], parts[2])
             self.respond(502, {"error": "action failed"})
 
