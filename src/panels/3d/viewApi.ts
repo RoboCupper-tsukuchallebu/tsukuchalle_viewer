@@ -74,3 +74,68 @@ export function registerRobotPoseProvider(provider: () => RobotPoseInMap): () =>
 export function getRobotPoseInMap(): RobotPoseInMap {
   return poseProvider?.() ?? { isAvailable: false, reason: "3D パネルが開かれていません" };
 }
+
+/** 3D の上でクリックとドラッグから決めた初期位置の候補（map 座標）。 */
+export type InitialPosePick = {
+  x: number;
+  y: number;
+  /** ラジアン。押しただけでまだ向きを決めていないときは undefined（入力済みの yaw はそのまま残す）。 */
+  yawRadians: number | undefined;
+  /** 地図の点群から決めた高さ。点群が無い・近くに点が無いときは undefined。 */
+  groundHeight: number | undefined;
+};
+const pickListeners = new Set<(pick: InitialPosePick) => void>();
+const modeListeners = new Set<(isActive: boolean) => void>();
+let isInitialPoseModeActive = false;
+let mapHeightProvider: ((x: number, y: number) => number | undefined) | undefined;
+let lastKnownRobotHeight: { z: number; frame: string } | undefined;
+
+/** 初期位置の設定モード。中は 3D のクリックを waypoint に流さず、ドラッグでカメラを回さない。 */
+export function setInitialPoseMode(isActive: boolean): void {
+  if (isInitialPoseModeActive === isActive) return;
+  isInitialPoseModeActive = isActive;
+  modeListeners.forEach((listener) => { listener(isActive); });
+}
+
+export function isInitialPoseMode(): boolean {
+  return isInitialPoseModeActive;
+}
+
+export function onInitialPoseModeChange(listener: (isActive: boolean) => void): () => void {
+  modeListeners.add(listener);
+  return () => {
+    modeListeners.delete(listener);
+  };
+}
+
+export function onInitialPosePick(listener: (pick: InitialPosePick) => void): () => void {
+  pickListeners.add(listener);
+  return () => {
+    pickListeners.delete(listener);
+  };
+}
+
+export function notifyInitialPosePick(pick: InitialPosePick): void {
+  pickListeners.forEach((listener) => { listener(pick); });
+}
+
+/** 地図の点群から (x, y) の近くの地面の高さ（map 座標）を求める関数を登録する。 */
+export function registerMapHeightProvider(provider: (x: number, y: number) => number | undefined): () => void {
+  mapHeightProvider = provider;
+  return () => {
+    if (mapHeightProvider === provider) mapHeightProvider = undefined;
+  };
+}
+
+export function getMapHeightAt(x: number, y: number): number | undefined {
+  return mapHeightProvider?.(x, y);
+}
+
+/** map から見た車体（base_footprint、無ければ base_link）の z が最後に取れたもの。TF が途切れた（INITIALIZING）あとの予備に使う。 */
+export function rememberRobotHeight(height: { z: number; frame: string }): void {
+  lastKnownRobotHeight = height;
+}
+
+export function getLastKnownRobotHeight(): { z: number; frame: string } | undefined {
+  return lastKnownRobotHeight;
+}

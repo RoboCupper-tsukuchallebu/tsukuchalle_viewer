@@ -45,6 +45,15 @@ export class CloudLayer {
     this.geometry.setDrawRange(0, result.count);
     this.frame = frame;
   }
+  /** 今描いている点（xyz を並べた配列と点の数）。まだ届いていなければ undefined。 */
+  pointData(): { positions: Float32Array; count: number } | undefined {
+    const position = this.geometry.getAttribute("position");
+    const count = this.geometry.drawRange.count;
+    if (!(position instanceof BufferAttribute) || !(position.array instanceof Float32Array) || !Number.isFinite(count) || count <= 0) {
+      return undefined;
+    }
+    return { positions: position.array, count };
+  }
   dispose(): void {
     this.geometry.dispose();
     this.object.material.dispose();

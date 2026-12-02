@@ -11,16 +11,21 @@ export type TabDefinition = {
   load: () => Promise<MountPanel>;
 };
 
-/** 3D のタブの中で waypoint の編集も行う（仕様 4.2 節）。 */
+/** 3D のタブの中で、初期位置の設定と waypoint の編集も行う（仕様 4.2 節）。 */
 async function loadThreeDimensionalTab(): Promise<MountPanel> {
-  const [threeDimensional, waypoints] = await Promise.all([import("../panels/3d/index.ts"), import("../panels/waypoints/index.ts")]);
+  const [threeDimensional, waypoints, initialPose] = await Promise.all([
+    import("../panels/3d/index.ts"), import("../panels/waypoints/index.ts"), import("../panels/initialPose/index.ts"),
+  ]);
   return (container, context) => {
     const viewArea = createElement("div", "panel-3d");
     const waypointArea = createElement("div", "panel-waypoints");
-    container.replaceChildren(viewArea, waypointArea);
+    const initialPoseArea = createElement("div", "panel-initial-pose");
+    container.replaceChildren(viewArea, initialPoseArea, waypointArea);
     const disposeView = threeDimensional.mountPanel(viewArea, context);
+    const disposeInitialPose = initialPose.mountPanel(initialPoseArea, context);
     const disposeWaypoints = waypoints.mountPanel(waypointArea, context);
     return () => {
+      disposeInitialPose();
       disposeView();
       disposeWaypoints();
     };
