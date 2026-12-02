@@ -1,10 +1,9 @@
 import { Raycaster, Vector2, type PerspectiveCamera } from "three";
 import { frameNames } from "../../config.ts";
 import { pickOnTerrain } from "./horizontalPlane.ts";
+import { dragThresholdPixels } from "./pointerThresholds.ts";
 import { getLastKnownRobotHeight, getMapHeightAt, isInitialPoseMode, notifyInitialPosePick, onInitialPoseModeChange } from "./viewApi.ts";
 
-/** これ以上動かしたらドラッグ（向きの指定）とみなす（ピクセル）。 */
-const dragThresholdPixels = 6;
 /** 地図の点も TF も無いときに光線を当てる平面の高さ。 */
 const fallbackPlaneHeight = 0;
 

@@ -2,6 +2,7 @@ import type { Object3D } from "three";
 import type { MountPanel } from "../../layout/panelContext.ts";
 import { createMarkerController } from "./markerController.ts";
 import { attachClickHandler } from "./clickHandler.ts";
+import { attachHandleDragHandler } from "./handleDrag.ts";
 import { attachInitialPoseHandler } from "./initialPoseHandler.ts";
 import { estimateGroundHeight, estimateTypicalHeight } from "./mapHeight.ts";
 import { attachOverlays, isInitialPoseMode, onInitialPoseModeChange, registerMapHeightProvider, registerRobotPoseProvider, rememberRobotHeight } from "./viewApi.ts";
@@ -138,6 +139,17 @@ export const mountPanel: MountPanel = (container, context) => {
         const points = savedMapPoints();
         return points ? estimateTypicalHeight(points.positions, points.count) : undefined;
       },
+      report,
+    ),
+  );
+  releases.push(
+    attachHandleDragHandler(
+      renderer.domElement,
+      camera,
+      controls,
+      overlayGroup,
+      transformTree,
+      () => frameSelection.selectedFrame,
       report,
     ),
   );

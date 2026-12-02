@@ -139,3 +139,40 @@ export function rememberRobotHeight(height: { z: number; frame: string }): void 
 export function getLastKnownRobotHeight(): { z: number; frame: string } | undefined {
   return lastKnownRobotHeight;
 }
+
+/** 3D の上でつかんで動かせる点（map 座標）。 */
+export type DragHandle = {
+  x: number;
+  y: number;
+  radiusMeters: number;
+  /** 点を描いている高さ（map 座標の z）。当たり判定は、見えている点と同じ高さで行う。 */
+  height: number;
+  /** つかんだ点と同じ点かを確かめる目印。一覧が変わって同じ番号が別の点になったら、確定せず取り消す。 */
+  token: object;
+};
+
+/** つかめる点を持つパネルが、3D のドラッグ操作に渡す窓口。 */
+export type DragHandleOwner = {
+  handles: () => readonly DragHandle[];
+  /** ドラッグ中、点が動くたびに呼ぶ（保存はしない。表示だけ動かす）。 */
+  onPreview: (index: number, point: GroundPoint) => void;
+  /** 離した時点で 1 回だけ呼ぶ。 */
+  onCommit: (index: number, point: GroundPoint) => void;
+  /** Escape・pointercancel・解除で、ドラッグ中の表示を元に戻す。 */
+  onCancel: (index: number) => void;
+};
+let dragHandleOwner: DragHandleOwner | undefined;
+
+export function registerDragHandles(owner: DragHandleOwner): () => void {
+  const previousOwner = dragHandleOwner;
+  dragHandleOwner = owner;
+  return () => {
+    if (dragHandleOwner === owner) {
+      dragHandleOwner = previousOwner;
+    }
+  };
+}
+
+export function getDragHandles(): DragHandleOwner | undefined {
+  return dragHandleOwner;
+}

@@ -17,7 +17,7 @@ let releases: (() => void)[];
 const report = vi.fn();
 
 function pointer(type: string, clientX: number, clientY: number): void {
-  canvas.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { clientX, clientY, button: 0, pointerId: 1 }));
+  canvas.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { clientX, clientY, button: 0, pointerId: 1, isPrimary: true }));
 }
 
 beforeEach(() => {
