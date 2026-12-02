@@ -35,11 +35,16 @@ export function parsePoseForm(state: PoseFormState): ParsedPose {
 
 const fractionDigits = 2;
 
+/** 前回の自己位置の z の出どころ。base_footprint 以外のときは、高さがずれうることも書く。 */
+export function describeLastPoseHeight(frame: string): string {
+  return frame === "base_footprint" ? `${zSourceTexts.lastPose}（base_footprint）` : `${zSourceTexts.lastPose}（${frame}。base_footprint の TF が無いので、車体の高さ分ずれうる）`;
+}
+
 /** 3D の上で決めた候補を、入力に反映した新しい状態を返す。z は点群の高さがあればそれにし、無ければ今の入力を残す。 */
 export function applyPick(
   state: PoseFormState,
   pick: { x: number; y: number; yawRadians: number | undefined; groundHeight: number | undefined },
-  fallbackHeight: number | undefined,
+  fallbackHeight: { z: number; frame: string } | undefined,
 ): PoseFormState {
   const next: PoseFormState = { ...state, x: pick.x.toFixed(fractionDigits), y: pick.y.toFixed(fractionDigits) };
   if (pick.yawRadians === undefined) {
@@ -50,10 +55,28 @@ export function applyPick(
   }
   if (pick.groundHeight !== undefined) {
     next.z = pick.groundHeight.toFixed(fractionDigits);
-    next.zSource = "地図の点群（クリック位置の近くの低い点）から決めた値";
+    next.zSource = zSourceTexts.map;
   } else if (state.z.trim() === "" && fallbackHeight !== undefined) {
-    next.z = fallbackHeight.toFixed(fractionDigits);
-    next.zSource = "前回の自己位置の z（地図の点群が無い）";
+    next.z = fallbackHeight.z.toFixed(fractionDigits);
+    next.zSource = describeLastPoseHeight(fallbackHeight.frame);
+  } else if (state.zSource !== "") {
+    next.zSource = zSourceTexts.moved;
   }
   return next;
+}
+
+export const zSourceTexts = {
+  map: "地図の点群（クリック位置の近くの低い点）から決めた値",
+  lastPose: "前回の自己位置の z",
+  moved: "前の位置で決めた値のまま。x, y を変えたので、z を確かめてください（この近くに地図の点が無い）",
+} as const;
+
+/**
+ * x, y を変えたあとの z。z を自分で入れていない（決めた方法の表示がある）ときだけ、地図の高さで取り直す。
+ * 地図の高さが無ければ z は残し、前の位置で決めた値だと表示する。
+ */
+export function refreshHeightForPosition(state: PoseFormState, groundHeight: number | undefined): PoseFormState {
+  if (state.zSource === "" || !Number.isFinite(parseNumber(state.x)) || !Number.isFinite(parseNumber(state.y))) return state;
+  if (groundHeight === undefined) return { ...state, zSource: zSourceTexts.moved };
+  return { ...state, z: groundHeight.toFixed(fractionDigits), zSource: zSourceTexts.map };
 }

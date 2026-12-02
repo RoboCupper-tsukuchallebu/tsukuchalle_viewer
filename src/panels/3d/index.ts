@@ -17,7 +17,7 @@ import { createNavigationDebugController } from "./navigationDebugController.ts"
 import { createScene } from "./sceneSetup.ts";
 import { createStatusReporter } from "./statusReporter.ts";
 import { refreshScene } from "./sceneRefresher.ts";
-import { robotPoseInMap, type Odometry } from "./robotPose.ts";
+import { robotHeightInMap, robotPoseInMap, type Odometry } from "./robotPose.ts";
 import { frameNames } from "../../config.ts";
 import { subscribeData } from "./dataSubscriptions.ts";
 import { subscribeTransforms } from "./transformSubscription.ts";
@@ -62,8 +62,8 @@ export const mountPanel: MountPanel = (container, context) => {
   const pathLayer = createPathLayer(scene, report);
   const navigationDebug = createNavigationDebugLayer(scene);
   const refresh = () => {
-    const robotPose = robotPoseInMap(transformTree, Date.now());
-    if (robotPose.isAvailable) rememberRobotHeight(robotPose.z);
+    const robotHeight = robotHeightInMap(transformTree, Date.now());
+    if (robotHeight.isAvailable) rememberRobotHeight(robotHeight);
     if (form.obstacle.checked) placeObstacles();
     report("navigationTransform", navigationDebug.applyTransforms(transformTree, frameSelection.selectedFrame).join(" / "));
     refreshScene({

@@ -6,8 +6,8 @@ import { createElement } from "../../layout/dom.ts";
 import type { MountPanel } from "../../layout/panelContext.ts";
 import { topicNames } from "../../config.ts";
 import { localizationSummary } from "../status/statusData.ts";
-import { addOverlay, getLastKnownRobotHeight, getRobotPoseInMap, isInitialPoseMode, onInitialPoseModeChange, onInitialPosePick, setInitialPoseMode } from "../3d/viewApi.ts";
-import { applyPick, emptyPoseFormState, parsePoseForm, type PoseFormState } from "./poseForm.ts";
+import { addOverlay, getLastKnownRobotHeight, getMapHeightAt, isInitialPoseMode, onInitialPoseModeChange, onInitialPosePick, setInitialPoseMode } from "../3d/viewApi.ts";
+import { applyPick, describeLastPoseHeight, emptyPoseFormState, parsePoseForm, refreshHeightForPosition, type PoseFormState } from "./poseForm.ts";
 import "./initialPose.css";
 
 const markerColor = 0x44ff88;
@@ -128,9 +128,9 @@ export const mountPanel: MountPanel = (container, context) => {
   const confirm = (pose: InitialPose): Promise<boolean> => {
     const state = record(context.topicStore.get(topicNames.localizationStatus)?.value)["state"];
     const warnings = state === localizationTrackingState ? ["自己位置は今 TRACKING です。初期位置を入れ直すと、推定位置が置き換わります。"] : [];
-    const robot = getRobotPoseInMap();
+    const robotHeight = getLastKnownRobotHeight();
     const lines = [...describeInitialPose(pose), draft.zSource === "" ? "z: 入力した値" : `z: ${draft.zSource}`];
-    if (robot.isAvailable) lines.push(`今の推定位置: x ${robot.x.toFixed(2)} / y ${robot.y.toFixed(2)} / z ${robot.z.toFixed(2)}`);
+    if (robotHeight) lines.push(`参考: 前回の自己位置の z は ${robotHeight.z.toFixed(2)} m（${robotHeight.frame}）`);
     return requestConfirmation({ title: "初期位置の送信", lines, warnings, confirmLabel: "送信" });
   };
   const send = async () => {
@@ -154,9 +154,17 @@ export const mountPanel: MountPanel = (container, context) => {
 
   const onInput = () => {
     const isZEdited = z.value !== draft.z;
+    const isPositionEdited = x.value !== draft.x || y.value !== draft.y;
     readFromInputs();
-    // z を手で変えたら、決めた方法の説明は外す。
-    if (isZEdited) draft = { ...draft, zSource: "" };
+    if (isZEdited) {
+      // z を手で変えたら、決めた方法の説明は外す。
+      draft = { ...draft, zSource: "" };
+    } else if (isPositionEdited) {
+      // x, y を手で変えたら、自分で入れた z でなければ、新しい位置の地図の高さで取り直す。
+      const parsedX = x.valueAsNumber;
+      const parsedY = y.valueAsNumber;
+      draft = refreshHeightForPosition(draft, Number.isFinite(parsedX) && Number.isFinite(parsedY) ? getMapHeightAt(parsedX, parsedY) : undefined);
+    }
     writeToInputs();
     render();
   };
@@ -165,18 +173,14 @@ export const mountPanel: MountPanel = (container, context) => {
   sendButton.addEventListener("click", () => { void send(); });
 
   // 今の推定位置の z を、z が空のときの既定にする。
-  const fallbackHeight = () => {
-    const robot = getRobotPoseInMap();
-    return robot.isAvailable ? robot.z : getLastKnownRobotHeight();
-  };
   if (draft.z.trim() === "") {
-    const height = fallbackHeight();
-    if (height !== undefined) draft = { ...draft, z: height.toFixed(2), zSource: "今の自己位置の z" };
+    const height = getLastKnownRobotHeight();
+    if (height !== undefined) draft = { ...draft, z: height.z.toFixed(2), zSource: describeLastPoseHeight(height.frame) };
   }
 
   const releases = [
     onInitialPosePick((pick) => {
-      draft = applyPick(draft, pick, fallbackHeight());
+      draft = applyPick(draft, pick, getLastKnownRobotHeight());
       writeToInputs();
       render();
     }),

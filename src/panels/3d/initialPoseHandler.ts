@@ -40,7 +40,7 @@ export function attachInitialPoseHandler(
       report("initialPose", "表示フレームが map ではありません");
       return;
     }
-    const startHeight = getLastKnownRobotHeight() ?? typicalHeight() ?? fallbackPlaneHeight;
+    const startHeight = getLastKnownRobotHeight()?.z ?? typicalHeight() ?? fallbackPlaneHeight;
     const picked = pickOnTerrain(rayAt(event), startHeight, getMapHeightAt);
     if (!picked) {
       report("initialPose", "地面と交差しません（視線の向きを変えてください）");

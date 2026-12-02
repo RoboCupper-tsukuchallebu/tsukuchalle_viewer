@@ -32,6 +32,20 @@ export function robotPoseInMap(transformTree: TransformTree, nowMs: number): Rob
   };
 }
 
+export type RobotHeightInMap = { isAvailable: true; z: number; frame: string } | { isAvailable: false };
+
+/**
+ * 初期位置の z の既定に使う、map から見た車体の高さ。localization の推定と初期位置は base_footprint の姿勢なので、
+ * base_footprint を先に見る。無いときだけ base_link（URDF の高さ分ずれうるので、どの frame かを返して画面に出す）。
+ */
+export function robotHeightInMap(transformTree: TransformTree, nowMs: number): RobotHeightInMap {
+  for (const frame of [frameNames.footprint, frameNames.robot]) {
+    const transform = transformTree.lookup(frame, frameNames.map);
+    if (transform && !isTransformStale(transform, nowMs)) return { isAvailable: true, z: transform.translation.z, frame };
+  }
+  return { isAvailable: false };
+}
+
 export function displayedRobotPose(
   transformTree: TransformTree,
   odometry: Odometry | undefined,

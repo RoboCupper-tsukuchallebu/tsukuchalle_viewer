@@ -194,4 +194,43 @@ describe("初期位置のパネル", () => {
     expect(viewApi.isInitialPoseMode()).toBe(false);
     dispose = mountPanel(container, createContext());
   });
+
+  test("地図の高さで決めた z は、x, y を手で変えると新しい位置の高さに取り直し、点が無ければ確認を促す", () => {
+    let height: number | undefined = 50;
+    const release = viewApi.registerMapHeightProvider(() => height);
+    viewApi.notifyInitialPosePick({ x: 3, y: 4, yawRadians: undefined, groundHeight: 41.25 });
+
+    type("initial-pose-x", "9");
+    expect(inputControl("initial-pose-z").value).toBe("50.00");
+    expect(control("initial-pose-z-source").textContent).toContain("地図の点群");
+
+    height = undefined;
+    type("initial-pose-y", "8");
+    expect(inputControl("initial-pose-z").value).toBe("50.00");
+    expect(control("initial-pose-z-source").textContent).toContain("z を確かめてください");
+    release();
+  });
+
+  test("z を自分で入れたあとは、x, y を変えても z を上書きしない", () => {
+    const release = viewApi.registerMapHeightProvider(() => 50);
+    viewApi.notifyInitialPosePick({ x: 3, y: 4, yawRadians: undefined, groundHeight: 41.25 });
+    type("initial-pose-z", "40");
+
+    type("initial-pose-x", "9");
+
+    expect(inputControl("initial-pose-z").value).toBe("40");
+    expect(control("initial-pose-z-source").textContent).toBe("");
+    release();
+  });
+
+  test("前回の自己位置の z があれば、開いたときの z の既定にして、base_footprint か base_link かを表示する", () => {
+    dispose();
+    viewApi.rememberRobotHeight({ z: 41.5, frame: "base_footprint" });
+    container.replaceChildren();
+    dispose = mountPanel(container, createContext());
+
+    expect(inputControl("initial-pose-z").value).toBe("41.50");
+    expect(control("initial-pose-z-source").textContent).toContain("base_footprint");
+  });
 });
+

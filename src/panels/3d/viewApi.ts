@@ -88,7 +88,7 @@ const pickListeners = new Set<(pick: InitialPosePick) => void>();
 const modeListeners = new Set<(isActive: boolean) => void>();
 let isInitialPoseModeActive = false;
 let mapHeightProvider: ((x: number, y: number) => number | undefined) | undefined;
-let lastKnownRobotHeight: number | undefined;
+let lastKnownRobotHeight: { z: number; frame: string } | undefined;
 
 /** 初期位置の設定モード。中は 3D のクリックを waypoint に流さず、ドラッグでカメラを回さない。 */
 export function setInitialPoseMode(isActive: boolean): void {
@@ -131,11 +131,11 @@ export function getMapHeightAt(x: number, y: number): number | undefined {
   return mapHeightProvider?.(x, y);
 }
 
-/** map → base_link の TF が最後に取れたときの z。TF が途切れた（INITIALIZING）あとの予備に使う。 */
-export function rememberRobotHeight(z: number): void {
-  lastKnownRobotHeight = z;
+/** map から見た車体（base_footprint、無ければ base_link）の z が最後に取れたもの。TF が途切れた（INITIALIZING）あとの予備に使う。 */
+export function rememberRobotHeight(height: { z: number; frame: string }): void {
+  lastKnownRobotHeight = height;
 }
 
-export function getLastKnownRobotHeight(): number | undefined {
+export function getLastKnownRobotHeight(): { z: number; frame: string } | undefined {
   return lastKnownRobotHeight;
 }
