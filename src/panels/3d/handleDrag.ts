@@ -1,9 +1,8 @@
 import { Raycaster, Vector2, Vector3, type Object3D, type PerspectiveCamera } from "three";
-import { frameNames } from "../../config.ts";
 import { groundClick } from "./groundClick.ts";
 import type { TransformTree } from "./transformTree.ts";
 import { dragThresholdPixels } from "./pointerThresholds.ts";
-import { getDragHandles, isInitialPoseMode, type DragHandle, type DragHandleOwner } from "./viewApi.ts";
+import { getDragHandles, isInitialPoseMode, onInitialPoseModeChange, type DragHandle, type DragHandleOwner } from "./viewApi.ts";
 
 /** 点をつかめる最小の半径（ピクセル）。画面上で点が小さくても、指で押せる大きさにする。 */
 export const minimumGrabRadiusPixels = { mouse: 12, touch: 24 } as const;
@@ -13,6 +12,7 @@ type CanvasRectangle = Pick<DOMRect, "left" | "top" | "width" | "height">;
 type ActiveDrag = {
   owner: DragHandleOwner;
   index: number;
+  token: object;
   pointerId: number;
   start: PixelPoint;
   /** つかんだ点の中心と、押した地面の点とのずれ（map 座標）。ドラッグ中、このずれを保って点が跳ばないようにする。 */
@@ -31,13 +31,12 @@ function toPixels(world: Vector3, camera: PerspectiveCamera, rectangle: CanvasRe
   };
 }
 
-/** 押した位置に最も近い、つかめる点の番号。点の画面上の半径か最小の半径の大きい方の内側にあるものだけを対象にする。 */
+/** 押した位置に最も近い、つかめる点の番号。点の高さは handle.height（描いている高さ）を使う。点の画面上の半径か最小の半径の大きい方の内側にあるものだけを対象にする。 */
 export function pickHandle(
   handles: readonly DragHandle[],
   overlayGroup: Object3D,
   camera: PerspectiveCamera,
   rectangle: CanvasRectangle,
-  handleHeight: number,
   pointer: PixelPoint,
   minimumRadiusPixels: number,
 ): number | undefined {
@@ -46,7 +45,7 @@ export function pickHandle(
   const cameraRight = new Vector3().setFromMatrixColumn(camera.matrixWorld, 0).normalize();
   let nearest: { index: number; distance: number } | undefined;
   for (const [index, handle] of handles.entries()) {
-    const center = overlayGroup.localToWorld(new Vector3(handle.x, handle.y, handleHeight));
+    const center = overlayGroup.localToWorld(new Vector3(handle.x, handle.y, handle.height));
     const centerPixels = toPixels(center, camera, rectangle);
     const edgePixels = toPixels(center.clone().addScaledVector(cameraRight, handle.radiusMeters), camera, rectangle);
     if (!centerPixels || !edgePixels) continue;
@@ -73,6 +72,8 @@ export function attachHandleDragHandler(
   report: (key: string, reason: string) => void,
 ): () => void {
   let active: ActiveDrag | undefined;
+  /** 今押されている pointer（2 本目以降の指を見分けるため）。 */
+  const pressedPointerIds = new Set<number>();
   const groundAt = (event: PointerEvent) => {
     const rectangle = canvas.getBoundingClientRect();
     const position = new Vector2(
@@ -89,13 +90,14 @@ export function attachHandleDragHandler(
       report("handleDrag", ground.reason);
       return undefined;
     }
-    report("handleDrag", "");
     return { x: ground.x + drag.offset.x, y: ground.y + drag.offset.y };
   };
   const finish = (drag: ActiveDrag) => {
     active = undefined;
-    controls.enabled = drag.wasControlsEnabled;
+    // 初期位置の設定モードに入っていれば、カメラは止めたままにする（モード側が止めている）。
+    controls.enabled = isInitialPoseMode() ? false : drag.wasControlsEnabled;
     if (canvas.hasPointerCapture(drag.pointerId)) canvas.releasePointerCapture(drag.pointerId);
+    report("handleDrag", "");
   };
   const cancel = () => {
     if (!active) return;
@@ -103,15 +105,29 @@ export function attachHandleDragHandler(
     finish(drag);
     if (drag.isDragging) drag.owner.onCancel(drag.index);
   };
+  /** 離した時点で、つかんだ点がまだ同じ点のときだけ確定する（一覧が変わって番号が別の点になっていたら取り消す）。 */
+  const commit = (drag: ActiveDrag, point: { x: number; y: number } | undefined) => {
+    const isSamePoint = drag.owner.handles()[drag.index]?.token === drag.token;
+    if (point && isSamePoint) drag.owner.onCommit(drag.index, point);
+    else drag.owner.onCancel(drag.index);
+  };
   const pointerDown = (event: PointerEvent) => {
+    const hasOtherPointer = [...pressedPointerIds].some((pointerId) => pointerId !== event.pointerId);
+    pressedPointerIds.add(event.pointerId);
+    if (active) {
+      // つかんでいる間にほかの pointer（2 本目の指）が押されたら、ピンチなどとみなして取り消し、カメラに任せる。
+      const stalePointerId = active.pointerId;
+      cancel();
+      if (event.pointerId !== stalePointerId) return;
+    }
     // 初期位置の設定モード中は、点の上でもつかまない（押した位置は initialPoseHandler が初期位置に使う）。
-    if (active || event.button !== 0 || isInitialPoseMode()) return;
+    // 2 本目以降の指（isPrimary でない、またはほかの pointer が押されている）もつかまない。
+    if (event.button !== 0 || !event.isPrimary || hasOtherPointer || isInitialPoseMode()) return;
     const owner = getDragHandles();
-    const robotToMap = transformTree.lookup(frameNames.robot, frameNames.map);
-    if (!owner || !robotToMap || !overlayGroup.visible) return;
+    if (!owner || !overlayGroup.visible) return;
     const minimumRadius = event.pointerType === "mouse" ? minimumGrabRadiusPixels.mouse : minimumGrabRadiusPixels.touch;
     const handles = owner.handles();
-    const index = pickHandle(handles, overlayGroup, camera, canvas.getBoundingClientRect(), robotToMap.translation.z, { x: event.clientX, y: event.clientY }, minimumRadius);
+    const index = pickHandle(handles, overlayGroup, camera, canvas.getBoundingClientRect(), { x: event.clientX, y: event.clientY }, minimumRadius);
     const handle = index === undefined ? undefined : handles[index];
     if (index === undefined || !handle) return;
     const ground = groundAt(event);
@@ -123,7 +139,7 @@ export function attachHandleDragHandler(
     event.stopImmediatePropagation();
     report("handleDrag", "");
     active = {
-      owner, index, pointerId: event.pointerId, start: { x: event.clientX, y: event.clientY },
+      owner, index, token: handle.token, pointerId: event.pointerId, start: { x: event.clientX, y: event.clientY },
       offset: { x: handle.x - ground.x, y: handle.y - ground.y },
       isDragging: false, lastPoint: undefined, wasControlsEnabled: controls.enabled,
     };
@@ -140,6 +156,7 @@ export function attachHandleDragHandler(
     active.isDragging = true;
     const point = draggedPoint(active, event);
     if (!point) return;
+    report("handleDrag", "");
     active.lastPoint = point;
     active.owner.onPreview(active.index, point);
   };
@@ -147,10 +164,10 @@ export function attachHandleDragHandler(
     if (!active || event.pointerId !== active.pointerId) return;
     const drag = active;
     finish(drag);
-    if (!drag.isDragging) return;
-    const point = draggedPoint(drag, event) ?? drag.lastPoint;
-    if (point) drag.owner.onCommit(drag.index, point);
-    else drag.owner.onCancel(drag.index);
+    if (drag.isDragging) commit(drag, draggedPoint(drag, event) ?? drag.lastPoint);
+  };
+  const pointerRelease = (event: PointerEvent) => {
+    pressedPointerIds.delete(event.pointerId);
   };
   const pointerCancel = (event: PointerEvent) => {
     if (active && event.pointerId === active.pointerId) cancel();
@@ -158,18 +175,29 @@ export function attachHandleDragHandler(
   const keyDown = (event: KeyboardEvent) => {
     if (event.key === "Escape") cancel();
   };
+  const releaseMode = onInitialPoseModeChange((isActive) => {
+    if (isActive) cancel();
+  });
   // OrbitControls と clickHandler より先に pointerdown を受けるため capture で登録する。
   canvas.addEventListener("pointerdown", pointerDown, { capture: true });
   canvas.addEventListener("pointermove", pointerMove);
   canvas.addEventListener("pointerup", pointerUp);
   canvas.addEventListener("pointercancel", pointerCancel);
+  canvas.addEventListener("lostpointercapture", pointerCancel);
+  // 押している pointer の記録は、キャンバスの外で離れても消えるよう window で受ける。
+  window.addEventListener("pointerup", pointerRelease, { capture: true });
+  window.addEventListener("pointercancel", pointerRelease, { capture: true });
   window.addEventListener("keydown", keyDown);
   return () => {
     cancel();
+    releaseMode();
     canvas.removeEventListener("pointerdown", pointerDown, { capture: true });
     canvas.removeEventListener("pointermove", pointerMove);
     canvas.removeEventListener("pointerup", pointerUp);
     canvas.removeEventListener("pointercancel", pointerCancel);
+    canvas.removeEventListener("lostpointercapture", pointerCancel);
+    window.removeEventListener("pointerup", pointerRelease, { capture: true });
+    window.removeEventListener("pointercancel", pointerRelease, { capture: true });
     window.removeEventListener("keydown", keyDown);
   };
 }

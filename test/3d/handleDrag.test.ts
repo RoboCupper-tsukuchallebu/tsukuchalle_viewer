@@ -4,7 +4,7 @@ import { Group, PerspectiveCamera, Vector3 } from "three";
 import { attachHandleDragHandler, minimumGrabRadiusPixels, pickHandle } from "../../src/panels/3d/handleDrag.ts";
 import { dragThresholdPixels } from "../../src/panels/3d/pointerThresholds.ts";
 import { TransformTree } from "../../src/panels/3d/transformTree.ts";
-import { registerDragHandles, setInitialPoseMode, type DragHandleOwner } from "../../src/panels/3d/viewApi.ts";
+import { registerDragHandles, setInitialPoseMode, type DragHandle, type DragHandleOwner } from "../../src/panels/3d/viewApi.ts";
 
 const canvasRectangle = { left: 10, top: 20, width: 400, height: 400 };
 const handleRadiusMeters = 0.2;
@@ -27,22 +27,23 @@ function createCamera(): PerspectiveCamera {
 }
 
 /** map 座標の点が画面のどこ（clientX, clientY）に映るか。 */
-function clientOf(camera: PerspectiveCamera, x: number, y: number): { x: number; y: number } {
-  const normalized = new Vector3(x, y, 0).project(camera);
+function clientOf(camera: PerspectiveCamera, x: number, y: number, z = 0): { x: number; y: number } {
+  const normalized = new Vector3(x, y, z).project(camera);
   return {
     x: canvasRectangle.left + ((normalized.x + 1) / 2) * canvasRectangle.width,
     y: canvasRectangle.top + ((1 - normalized.y) / 2) * canvasRectangle.height,
   };
 }
 
-function createOwner(handles: { x: number; y: number }[]) {
+function createOwner(handles: { x: number; y: number; height?: number }[]) {
+  const items = handles.map((handle) => ({ x: handle.x, y: handle.y, radiusMeters: handleRadiusMeters, height: handle.height ?? 0, token: {} }));
   const owner = {
-    handles: vi.fn(() => handles.map((handle) => ({ ...handle, radiusMeters: handleRadiusMeters }))),
+    handles: vi.fn((): readonly DragHandle[] => items),
     onPreview: vi.fn<DragHandleOwner["onPreview"]>(),
     onCommit: vi.fn<DragHandleOwner["onCommit"]>(),
     onCancel: vi.fn<DragHandleOwner["onCancel"]>(),
   } satisfies DragHandleOwner;
-  return owner;
+  return { ...owner, items };
 }
 
 type Fixture = ReturnType<typeof setUp>;
@@ -64,7 +65,7 @@ function setUp(options: { transformTree?: TransformTree } = {}) {
   const bubbledPointerDown = vi.fn();
   canvas.addEventListener("pointerdown", bubbledPointerDown);
   const fire = (type: string, point: { x: number; y: number }, init: PointerEventInit = {}) => {
-    canvas.dispatchEvent(new PointerEvent(type, { clientX: point.x, clientY: point.y, pointerId: 1, pointerType: "mouse", button: 0, bubbles: true, cancelable: true, ...init }));
+    canvas.dispatchEvent(new PointerEvent(type, { clientX: point.x, clientY: point.y, pointerId: 1, isPrimary: true, pointerType: "mouse", button: 0, bubbles: true, cancelable: true, ...init }));
   };
   return { canvas, camera, controls, overlayGroup, report, detach, bubbledPointerDown, fire, capture };
 }
@@ -234,6 +235,7 @@ describe("目印をつかんで動かす", () => {
     // Act
     fixture.fire("pointerdown", { x: center.x + grabDistance, y: center.y }, { pointerType: "mouse" });
     const mouseGrabbed = !fixture.controls.enabled;
+    fixture.fire("pointerup", { x: center.x + grabDistance, y: center.y }, { pointerType: "mouse" });
     fixture.fire("pointerdown", { x: center.x + grabDistance, y: center.y }, { pointerType: "touch", pointerId: 2 });
 
     // Assert
@@ -277,6 +279,73 @@ describe("目印をつかんで動かす", () => {
     expect(controls.enabled).toBe(false);
   });
 
+  it("描いている高さの点をつかむ（ロボットの高さが変わっても、見えている点と当たり判定がずれない）", () => {
+    // Arrange: 点は高さ 3 m に描かれている。高さ 0 の位置（ロボットの今の高さ）には何も見えない。
+    const owner = createOwner([{ x: 0, y: 0, height: 3 }]);
+    release = registerDragHandles(owner);
+    fixture = setUp();
+    const { camera, controls, fire, bubbledPointerDown } = fixture;
+    const atRobotHeight = clientOf(camera, 0, 0, 0);
+    const atDrawnHeight = clientOf(camera, 0, 0, 3);
+    expect(Math.hypot(atRobotHeight.x - atDrawnHeight.x, atRobotHeight.y - atDrawnHeight.y)).toBeGreaterThan(minimumGrabRadiusPixels.touch);
+
+    // Act・Assert: 描いてある位置は掴め、ロボットの高さの位置は掴めない。
+    fire("pointerdown", atRobotHeight);
+    expect(controls.enabled).toBe(true);
+    expect(bubbledPointerDown).toHaveBeenCalledTimes(1);
+    fire("pointerup", atRobotHeight);
+    fire("pointerdown", atDrawnHeight);
+    expect(controls.enabled).toBe(false);
+  });
+
+  it("確定するとき、つかんだ点が一覧から変わっていたら、別の点を動かさずに取り消す", () => {
+    // Arrange
+    const owner = createOwner([{ x: 0, y: 0 }]);
+    release = registerDragHandles(owner);
+    fixture = setUp();
+    const { camera, fire } = fixture;
+    fire("pointerdown", clientOf(camera, 0, 0));
+    fire("pointermove", clientOf(camera, 1, 1));
+
+    // Act: ドラッグ中に一覧が変わり、同じ番号が別の点になる。
+    const replacement = { x: 0, y: 0, radiusMeters: handleRadiusMeters, height: 0, token: {} };
+    owner.items.splice(0, 1, replacement);
+    fire("pointerup", clientOf(camera, 1, 1));
+
+    // Assert
+    expect(owner.onCommit).not.toHaveBeenCalled();
+    expect(owner.onCancel).toHaveBeenCalledWith(0);
+  });
+
+  it("ドラッグの途中で初期位置の設定モードに入ったら取り消し、離してもカメラの停止を解かない", () => {
+    const owner = createOwner([{ x: 0, y: 0 }]);
+    release = registerDragHandles(owner);
+    fixture = setUp();
+    const { camera, controls, fire } = fixture;
+    fire("pointerdown", clientOf(camera, 0, 0));
+    fire("pointermove", clientOf(camera, 1, 1));
+
+    setInitialPoseMode(true);
+    controls.enabled = false;
+    fire("pointerup", clientOf(camera, 1, 1));
+
+    expect(owner.onCancel).toHaveBeenCalledWith(0);
+    expect(owner.onCommit).not.toHaveBeenCalled();
+    expect(controls.enabled).toBe(false);
+  });
+
+  it("pointer を捕まえ損ねて離す知らせが届かなくても、新しい押下でつかみ直せる", () => {
+    const owner = createOwner([{ x: 0, y: 0 }]);
+    release = registerDragHandles(owner);
+    fixture = setUp();
+    const { camera, controls, fire, canvas } = fixture;
+    fire("pointerdown", clientOf(camera, 0, 0));
+    canvas.dispatchEvent(new PointerEvent("lostpointercapture", { pointerId: 1 }));
+    expect(controls.enabled).toBe(true);
+    fire("pointerdown", clientOf(camera, 0, 0));
+    expect(controls.enabled).toBe(false);
+  });
+
   it("オーバーレイが隠れている（表示フレームへの TF が無い）ときは、つかまない", () => {
     const owner = createOwner([{ x: 0, y: 0 }]);
     release = registerDragHandles(owner);
@@ -305,21 +374,91 @@ describe("目印をつかんで動かす", () => {
   });
 });
 
+describe("2 本指の操作", () => {
+  const touch = (pointerId: number, isPrimary: boolean) => ({ pointerType: "touch", pointerId, isPrimary });
+
+  it("ピンチの 1 本目が点の近くでも、2 本目の指が押された時点で取り消し、位置は元のまま、カメラを戻す", () => {
+    // Arrange: 1 本目の指で点をつかみ、しきい値を超えて動かしたあと。
+    const owner = createOwner([{ x: 0, y: 0 }]);
+    release = registerDragHandles(owner);
+    fixture = setUp();
+    const { camera, controls, fire, bubbledPointerDown } = fixture;
+    const center = clientOf(camera, 0, 0);
+    const moved = clientOf(camera, 1, 1);
+    fire("pointerdown", center, touch(1, true));
+    fire("pointermove", moved, touch(1, true));
+    expect(owner.onPreview).toHaveBeenCalled();
+
+    // Act: 2 本目の指。
+    fire("pointerdown", clientOf(camera, 5, 5), touch(2, false));
+    fire("pointermove", clientOf(camera, 2, 2), touch(1, true));
+    fire("pointerup", clientOf(camera, 2, 2), touch(1, true));
+    fire("pointerup", clientOf(camera, 5, 5), touch(2, false));
+
+    // Assert: 2 本目はカメラ操作に渡り、確定しない。
+    expect(owner.onCancel).toHaveBeenCalledWith(0);
+    expect(owner.onCommit).not.toHaveBeenCalled();
+    expect(controls.enabled).toBe(true);
+    expect(bubbledPointerDown).toHaveBeenCalledTimes(1);
+  });
+
+  it("ドラッグを始める前に 2 本目が押されたら、何も変えず、そのあとの動きでも点を動かさない", () => {
+    const owner = createOwner([{ x: 0, y: 0 }]);
+    release = registerDragHandles(owner);
+    fixture = setUp();
+    const { camera, controls, fire } = fixture;
+    fire("pointerdown", clientOf(camera, 0, 0), touch(1, true));
+    fire("pointerdown", clientOf(camera, 5, 5), touch(2, false));
+    fire("pointermove", clientOf(camera, 2, 2), touch(1, true));
+    fire("pointerup", clientOf(camera, 2, 2), touch(1, true));
+
+    expect(owner.onPreview).not.toHaveBeenCalled();
+    expect(owner.onCommit).not.toHaveBeenCalled();
+    expect(owner.onCancel).not.toHaveBeenCalled();
+    expect(controls.enabled).toBe(true);
+  });
+
+  it("1 本目の指でカメラを回している最中に、2 本目の指が点に触れても、点はつかまない", () => {
+    const owner = createOwner([{ x: 0, y: 0 }]);
+    release = registerDragHandles(owner);
+    fixture = setUp();
+    const { camera, controls, fire, bubbledPointerDown } = fixture;
+    fire("pointerdown", clientOf(camera, 5, 5), touch(1, true));
+    fire("pointerdown", clientOf(camera, 0, 0), touch(2, false));
+    fire("pointermove", clientOf(camera, 1, 1), touch(2, false));
+    fire("pointerup", clientOf(camera, 1, 1), touch(2, false));
+
+    expect(bubbledPointerDown).toHaveBeenCalledTimes(2);
+    expect(controls.enabled).toBe(true);
+    expect(owner.onPreview).not.toHaveBeenCalled();
+    expect(owner.onCommit).not.toHaveBeenCalled();
+  });
+
+  it("isPrimary でなくなった指（先に押された指が残っている）では、isPrimary が真でもつかまない", () => {
+    const owner = createOwner([{ x: 0, y: 0 }]);
+    release = registerDragHandles(owner);
+    fixture = setUp();
+    fixture.fire("pointerdown", clientOf(fixture.camera, 5, 5), touch(1, true));
+    fixture.fire("pointerdown", clientOf(fixture.camera, 0, 0), touch(2, true));
+    expect(fixture.controls.enabled).toBe(true);
+  });
+});
+
 describe("pickHandle", () => {
   it("重なっているときは中心に近い方を選ぶ", () => {
     const camera = createCamera();
-    const handles = [{ x: 0, y: 0, radiusMeters: handleRadiusMeters }, { x: 0.1, y: 0, radiusMeters: handleRadiusMeters }];
-    const nearFirst = pickHandle(handles, new Group(), camera, canvasRectangle, 0, clientOf(camera, 0.02, 0), minimumGrabRadiusPixels.touch);
-    const nearSecond = pickHandle(handles, new Group(), camera, canvasRectangle, 0, clientOf(camera, 0.08, 0), minimumGrabRadiusPixels.touch);
+    const handles = [{ x: 0, y: 0, radiusMeters: handleRadiusMeters, height: 0, token: {} }, { x: 0.1, y: 0, radiusMeters: handleRadiusMeters, height: 0, token: {} }];
+    const nearFirst = pickHandle(handles, new Group(), camera, canvasRectangle, clientOf(camera, 0.02, 0), minimumGrabRadiusPixels.touch);
+    const nearSecond = pickHandle(handles, new Group(), camera, canvasRectangle, clientOf(camera, 0.08, 0), minimumGrabRadiusPixels.touch);
     expect(nearFirst).toBe(0);
     expect(nearSecond).toBe(1);
-    const far = pickHandle([{ x: 0, y: 0, radiusMeters: handleRadiusMeters }], new Group(), camera, canvasRectangle, 0, { x: 0, y: 0 }, minimumGrabRadiusPixels.touch);
+    const far = pickHandle([{ x: 0, y: 0, radiusMeters: handleRadiusMeters, height: 0, token: {} }], new Group(), camera, canvasRectangle, { x: 0, y: 0 }, minimumGrabRadiusPixels.touch);
     expect(far).toBeUndefined();
   });
 
   it("カメラの後ろにある点はつかめない", () => {
     const camera = createCamera();
-    const picked = pickHandle([{ x: 0, y: -50, radiusMeters: handleRadiusMeters }], new Group(), camera, canvasRectangle, 0, { x: 210, y: 220 }, 1000);
+    const picked = pickHandle([{ x: 0, y: -50, radiusMeters: handleRadiusMeters, height: 0, token: {} }], new Group(), camera, canvasRectangle, { x: 210, y: 220 }, 1000);
     expect(picked).toBeUndefined();
   });
 });

@@ -110,7 +110,7 @@ for (const viewport of viewports) {
       const fingerOffset = 20;
       const dragWith = (pointerType: "touch" | "mouse") => canvas.evaluate((element, input) => {
         const fire = (type: string, x: number, y: number) => {
-          element.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, pointerId: 7, pointerType: input.pointerType, button: 0, bubbles: true, cancelable: true }));
+          element.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, pointerId: 7, isPrimary: true, pointerType: input.pointerType, button: 0, bubbles: true, cancelable: true }));
         };
         fire("pointerdown", input.startX, input.startY);
         fire("pointermove", input.startX + 40, input.startY + 30);

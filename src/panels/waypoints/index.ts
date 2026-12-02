@@ -5,6 +5,7 @@ import { actionRoot, createGoal, MissionClient, record, type Waypoint } from "..
 import { missionFeedback, missionResultText, missionFeedbackText, missionStatusText } from "../../control/missionResultText.ts";
 import type { MountPanel, PanelContext } from "../../layout/panelContext.ts";
 import { waypointStore } from "../../store/waypointStore.ts";
+import { describeChangesFromSent } from "./sentChanges.ts";
 import { addOverlay, getRobotPoseInMap, onGroundClick, onGroundClickRejected, registerDragHandles } from "../3d/viewApi.ts";
 
 const markerRadius = 0.2;
@@ -12,13 +13,17 @@ const markerColor = 0xffaa00;
 let missionResult = "";
 let latestGoalId: Uint8Array | undefined;
 const resultListeners = new Set<(message: string) => void>();
-/** 最後に mission へ受理された waypoint（x, y, 到達半径）。一覧がこれと違えば、送り直すまで mission に反映されていない。 */
-let sentSnapshot: string | undefined;
+/** 最後に mission へ受理された waypoint。一覧がこれと違えば、送り直すまで mission に反映されていない。 */
+let sentPoints: readonly Waypoint[] | undefined;
 const sentListeners = new Set<() => void>();
 const unsentChangeNotice = "送信済みの mission には反映されていません。変えた waypoint は「mission に送信」で送り直したときに反映されます。";
 
 function snapshotOf(points: readonly Waypoint[]): string {
   return JSON.stringify(points.map((point) => [point.x, point.y, point.arrival_radius_m]));
+}
+
+function hasUnsentChange(): boolean {
+  return sentPoints !== undefined && snapshotOf(sentPoints) !== snapshotOf(waypointStore.get());
 }
 
 function setMissionResult(message: string): void {
@@ -96,8 +101,8 @@ function renderList(list: HTMLOListElement, points: readonly Waypoint[]): void {
   list.replaceChildren(...points.map((point, index) => makeRow(point, index)));
 }
 
-/** 3D の目印と線を描き直す。ドラッグ中は、まだ保存していない位置を points に入れて呼ぶ。 */
-function renderOverlay(overlay: Group, points: readonly Waypoint[]): void {
+/** 3D の目印と線を描き直し、描いた高さ（z）を返す。ドラッグ中は、まだ保存していない位置を points に入れて呼ぶ。 */
+function renderOverlay(overlay: Group, points: readonly Waypoint[]): number {
   clearOverlay(overlay);
   const pose = getRobotPoseInMap();
   const height = pose.isAvailable ? pose.z : 0;
@@ -106,13 +111,14 @@ function renderOverlay(overlay: Group, points: readonly Waypoint[]): void {
     marker.position.set(point.x, point.y, height);
     overlay.add(marker);
   }
-  if (points.length < 2) return;
+  if (points.length < 2) return height;
   const geometry = new BufferGeometry();
   geometry.setAttribute("position", new Float32BufferAttribute(points.flatMap((point) => [point.x, point.y, height]), 3));
   overlay.add(new Line(geometry, new LineBasicMaterial({ color: markerColor })));
+  return height;
 }
 
-function confirmation(goal: ReturnType<typeof createGoal>, context: PanelContext) {
+function confirmation(goal: ReturnType<typeof createGoal>, current: readonly Waypoint[], context: PanelContext) {
   const points = goal.goal.waypoints;
   const first = points[0];
   const last = points.at(-1);
@@ -131,6 +137,7 @@ function confirmation(goal: ReturnType<typeof createGoal>, context: PanelContext
     `最初: ${first.x.toFixed(2)}, ${first.y.toFixed(2)} / 最後: ${last.x.toFixed(2)}, ${last.y.toFixed(2)}`,
     `自己位置: ${localization === 1 ? "TRACKING" : "TRACKING 以外または不明"}`,
     `最初までの距離: ${pose.isAvailable ? `${Math.hypot(first.x - pose.x, first.y - pose.y).toFixed(2)} m` : `不明（${pose.reason}）`}`,
+    ...describeChangesFromSent(sentPoints, current),
   ], warnings, confirmLabel: "送信" });
 }
 
@@ -145,7 +152,7 @@ async function sendMission(client: MissionClient, context: PanelContext): Promis
     setMissionResult(String(error));
     return;
   }
-  if (!await confirmation(goal, context) || !canSend()) return;
+  if (!await confirmation(goal, createdFrom, context) || !canSend()) return;
   latestGoalId = goal.goal_id.uuid.slice();
   try {
     const response = record(await client.sendGoal(goal));
@@ -154,7 +161,7 @@ async function sendMission(client: MissionClient, context: PanelContext): Promis
       setMissionResult("goal は拒否されました");
       return;
     }
-    sentSnapshot = snapshotOf(createdFrom);
+    sentPoints = createdFrom;
     sentListeners.forEach((listener) => { listener(); });
     setMissionResult("goal を受理しました。結果を待っています");
     const result = record(await client.getResult(goal.goal_id));
@@ -189,26 +196,28 @@ export const mountPanel: MountPanel = (container, context) => {
   const overlay = new Group();
   const releaseOverlay = addOverlay(overlay);
   const renderNotice = () => {
-    const hasUnsentChange = sentSnapshot !== undefined && sentSnapshot !== snapshotOf(waypointStore.get());
-    unsentNotice.textContent = hasUnsentChange ? unsentChangeNotice : "";
+    unsentNotice.textContent = hasUnsentChange() ? unsentChangeNotice : "";
   };
+  /** 目印を描き、描いた高さを覚える（当たり判定は、見えている点と同じ高さで行うため）。 */
+  let drawnHeight = 0;
+  const drawOverlay = (points: readonly Waypoint[]) => { drawnHeight = renderOverlay(overlay, points); };
   const render = () => {
     renderList(list, waypointStore.get());
-    renderOverlay(overlay, waypointStore.get());
+    drawOverlay(waypointStore.get());
     renderNotice();
     send.disabled = !context.writeGate.isEnabled || context.connections.writing?.state !== "connected" || waypointStore.get().length === 0;
   };
   sentListeners.add(renderNotice);
   const releases = [registerDragHandles({
-      handles: () => waypointStore.get().map((point) => ({ x: point.x, y: point.y, radiusMeters: markerRadius })),
+      handles: () => waypointStore.get().map((point) => ({ x: point.x, y: point.y, radiusMeters: markerRadius, height: drawnHeight, token: point })),
       onPreview: (index, point) => {
-        renderOverlay(overlay, waypointStore.get().map((current, currentIndex) => currentIndex === index ? { ...current, x: point.x, y: point.y } : current));
+        drawOverlay(waypointStore.get().map((current, currentIndex) => currentIndex === index ? { ...current, x: point.x, y: point.y } : current));
       },
       onCommit: (index, point) => {
         waypointStore.setPosition(index, point.x, point.y);
-        renderOverlay(overlay, waypointStore.get());
+        drawOverlay(waypointStore.get());
       },
-      onCancel: () => { renderOverlay(overlay, waypointStore.get()); },
+      onCancel: () => { drawOverlay(waypointStore.get()); },
     }),
     onGroundClick((point) => { waypointStore.add(point.x, point.y); }),
     onGroundClickRejected((reason) => { result.textContent = reason; }),

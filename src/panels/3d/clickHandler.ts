@@ -11,11 +11,23 @@ export function attachClickHandler(
   selectedFrame: () => string,
   report: (key: string, reason: string) => void,
 ): () => void {
-  let pointer: { x: number; y: number } | undefined;
+  const ignoredPointerIds = new Set<number>();
+  let pointer: { x: number; y: number; pointerId: number } | undefined;
   const pointerDown = (event: PointerEvent) => {
-    pointer = { x: event.clientX, y: event.clientY };
+    // 2 本目以降の指は点の配置にしない。ピンチなどの途中なので、1 本目のクリックも取り消す。
+    if (!event.isPrimary || (pointer && pointer.pointerId !== event.pointerId)) {
+      pointer = undefined;
+      ignoredPointerIds.add(event.pointerId);
+      return;
+    }
+    pointer = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+  };
+  const pointerCancel = (event: PointerEvent) => {
+    ignoredPointerIds.delete(event.pointerId);
+    pointer = undefined;
   };
   const pointerUp = (event: PointerEvent) => {
+    if (ignoredPointerIds.delete(event.pointerId)) return;
     // 初期位置の設定モードでは、クリックを waypoint にしない（initialPoseHandler が使う）。
     if (isInitialPoseMode()) {
       pointer = undefined;
@@ -39,8 +51,10 @@ export function attachClickHandler(
   };
   canvas.addEventListener("pointerdown", pointerDown);
   canvas.addEventListener("pointerup", pointerUp);
+  canvas.addEventListener("pointercancel", pointerCancel);
   return () => {
     canvas.removeEventListener("pointerdown", pointerDown);
     canvas.removeEventListener("pointerup", pointerUp);
+    canvas.removeEventListener("pointercancel", pointerCancel);
   };
 }
