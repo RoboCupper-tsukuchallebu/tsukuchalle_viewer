@@ -15,6 +15,7 @@ import {
 } from "../../control/teleopSpeed.ts";
 import { createElement } from "../../layout/dom.ts";
 import type { PanelContext } from "../../layout/panelContext.ts";
+import { mountLightnavTuningSection } from "./lightnavTuningSection.ts";
 import { TeleopSpeedSession } from "./teleopSpeedSession.ts";
 import "./parameters.css";
 
@@ -194,8 +195,10 @@ export function mountPanel(container: HTMLElement, context: PanelContext): () =>
   }
   render();
   session.start();
+  const disposeLightnavTuning = mountLightnavTuningSection(container, context);
 
   return () => {
+    disposeLightnavTuning();
     session.dispose();
     unsubscribeWriteGate();
     container.replaceChildren();

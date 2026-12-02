@@ -6,3 +6,18 @@
 .teleop-speed-button { min-height: 44px; min-width: 88px; }
 .teleop-speed-reason { color: var(--muted); }
 .teleop-speed-result.is-error { color: var(--danger); font-weight: 700; }
+
+.lightnav-tuning { min-width: 0; max-width: 100%; overflow-wrap: anywhere; margin-top: 2rem; }
+.tuning-group { margin-bottom: 1.5rem; }
+.tuning-item { margin-bottom: 1rem; }
+.tuning-item p { margin: 0.25rem 0; }
+.tuning-label, .tuning-heading { display: block; font-weight: 700; margin: 0.25rem 0; font-size: 1rem; }
+.tuning-input-row { display: flex; align-items: center; gap: 8px; }
+.tuning-input { flex: 1 1 auto; min-width: 0; box-sizing: border-box; min-height: 44px; }
+.tuning-unit { flex: 0 0 auto; }
+.tuning-description, .tuning-constraint { color: var(--muted); }
+.tuning-error { color: var(--danger); font-weight: 700; }
+.tuning-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.tuning-button { min-height: 44px; min-width: 88px; }
+.tuning-reason { color: var(--muted); }
+.tuning-result.is-error { color: var(--danger); font-weight: 700; }
