@@ -4,6 +4,7 @@ import {
   buildTuningParameters,
   confirmationWarnings,
   constraintText,
+  formatTuningValue,
   isTuningReadingStale,
   judgeTuningResponse,
   parseTuningValues,
@@ -28,7 +29,7 @@ const currentValuesOf = (entries: Record<string, number>): Map<string, number> =
 const textsOf = (entries: Record<string, string>): Map<string, string> => new Map(Object.entries(entries).map(([shortName, text]) => [itemNamed(shortName).parameterName, text]));
 
 describe("項目の表", () => {
-  test("名前と方向が、lightnav の README・ノードの検証（develop）と合っている", () => {
+  test("名前と方向が、lightnav の README・ノードの検証（develop と、局所経路は PR #118）と合っている", () => {
     // Arrange・Act
     const summary = tuningItems.map((item) => `${item.parameterName} ${item.valueType} ${item.direction}`);
 
@@ -39,27 +40,42 @@ describe("項目の表", () => {
       "/obstacle_monitor.memory_max_age_s double increase-only",
       "/obstacle_monitor.memory_unobserved_max_age_s double increase-only",
       "/obstacle_monitor.memory_max_range_m double read-only",
+      "/obstacle_monitor.stop_zone_x_m double increase-only",
+      "/obstacle_monitor.stop_zone_y_half_m double increase-only",
+      "/obstacle_monitor.slow_zone_x_m double increase-only",
+      "/obstacle_monitor.slow_zone_y_half_m double increase-only",
+      "/controller_node.v_max double both",
       "/controller_node.arc_length_m double increase-only",
       "/controller_node.arc_candidate_count integer both",
       "/controller_node.v_avoid double both",
       "/controller_node.w_max double both",
+      "/controller_node.local_plan_enabled boolean read-only",
+      "/controller_node.local_goal_distance_m double both",
+      "/controller_node.local_plan_min_clearance_m double increase-only",
+      "/controller_node.local_plan_full_speed_clearance_m double increase-only",
+      "/controller_node.local_plan_speed_check_m double both",
       "/lightnav_mission.default_arrival_radius_m double both",
       "/lightnav_mission.final_arrival_radius_m double both",
     ]);
   });
 
-  test("読み直しはノードごとに別の要求にし、ロボットの版によって無い名前はさらに 1 つずつ別に頼む", () => {
+  test("読み直しはノードごとに別の要求にし、ロボットの版によって無い名前はさらに別に頼む（一緒に入った組は 1 つの要求）", () => {
     // Arrange・Act
     const requests = tuningReadRequests();
 
     // Assert
-    expect(requests).toHaveLength(4);
+    expect(requests).toHaveLength(6);
     expect(requests[0]).not.toContain(itemNamed("memory_unobserved_max_age_s").parameterName);
     expect(requests[0]).toContain(itemNamed("inflation_radius_m").parameterName);
+    expect(requests[0]).toContain(itemNamed("stop_zone_x_m").parameterName);
     expect(requests[1]).toContain(itemNamed("w_max").parameterName);
+    expect(requests[1]).toContain(itemNamed("v_max").parameterName);
+    expect(requests[1]).not.toContain(itemNamed("local_plan_enabled").parameterName);
     expect(requests[2]).toContain(itemNamed("final_arrival_radius_m").parameterName);
     expect(requests[3]).toEqual([itemNamed("memory_unobserved_max_age_s").parameterName]);
-    for (const request of requests.slice(0, 3)) {
+    expect(requests[4]).toEqual(["local_plan_enabled", "local_goal_distance_m", "local_plan_min_clearance_m"].map((name) => itemNamed(name).parameterName));
+    expect(requests[5]).toEqual(["local_plan_full_speed_clearance_m", "local_plan_speed_check_m"].map((name) => itemNamed(name).parameterName));
+    for (const request of requests) {
       expect(new Set(request.map((name) => name.split(".")[0])).size).toBe(1);
     }
   });
@@ -69,6 +85,42 @@ describe("項目の表", () => {
     expect(itemNamed("v_avoid").maximum).toBe(0.8);
     expect(validateTuningInput(itemNamed("w_max"), "0.61")).toContain("範囲の外です");
     expect(validateTuningInput(itemNamed("v_avoid"), "0.8")).toBeNull();
+  });
+
+  test("v_max の画面の上限は safety_gate の v_max（0.8 m/s）に合わせ、safety_gate の上限で頭打ちになる注意を出す", () => {
+    expect(itemNamed("v_max").maximum).toBe(0.8);
+    expect(validateTuningInput(itemNamed("v_max"), "0.85")).toContain("範囲の外です");
+    expect(validateTuningInput(itemNamed("v_max"), "0")).toContain("範囲の外です");
+    expect(confirmationWarnings([{ item: itemNamed("v_max"), before: 0.3, after: 0.5 }]).join("\n")).toContain("safety_gate の上限で頭打ち");
+  });
+
+  test("local_plan_enabled は表示だけの真偽値で、読み取りでは 有効 / 無効 にし、入力・変更の対象にしない", () => {
+    // Arrange
+    const item = itemNamed("local_plan_enabled");
+
+    // Act
+    const values = parseTuningValues([
+      { name: item.parameterName, value: true },
+      { name: itemNamed("local_goal_distance_m").parameterName, value: 2.5, type: "float64" },
+    ]);
+    const request = buildTuningChangeRequest(textsOf({ local_plan_enabled: "0" }), currentValuesOf({ local_plan_enabled: 1 }));
+
+    // Assert
+    expect(values.get(item.parameterName)).toBe(1);
+    expect(formatTuningValue(item, 1)).toBe("有効");
+    expect(formatTuningValue(item, 0)).toBe("無効");
+    expect(parseTuningValues([{ name: item.parameterName, value: 1 }]).size).toBe(0); // 数は真偽値として読まない
+    expect(request.changes).toEqual([]);
+  });
+
+  test("ゾーンの 4 項目は、大きくする方向だけで、0 を選べる。局所経路の速さの 2 項目は、読み取りが無い版もある", () => {
+    for (const name of ["stop_zone_x_m", "stop_zone_y_half_m", "slow_zone_x_m", "slow_zone_y_half_m"]) {
+      expect(itemNamed(name).direction).toBe("increase-only");
+      expect(validateTuningInput(itemNamed(name), "0")).toBeNull();
+    }
+    expect(itemNamed("local_plan_full_speed_clearance_m").isOptionalOnRobot).toBe(true);
+    expect(itemNamed("local_plan_speed_check_m").isOptionalOnRobot).toBe(true);
+    expect(itemNamed("v_max").isOptionalOnRobot).toBe(false);
   });
 
   test("説明に、ビューアが知らない起動時の値・設定ファイルの値を書いていない", () => {

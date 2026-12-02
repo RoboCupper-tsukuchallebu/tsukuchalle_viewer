@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import stat
 import subprocess
 import threading
 import time
@@ -14,8 +15,60 @@ from pathlib import Path
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
+import nav_config
+
 IDS = {"drive", "teleop", "joy", "mux", "nav", "localization", "bag_record"}
 LOCALIZATION_ID = "localization"
+NAV_ID = "nav"
+# The viewer writes robot.local.yaml (never robot.yaml) in the config directory of LIGHTNAV_DIR, which docker/compose.yaml mounts writable.
+# lightnav reads robot.local.yaml after robot.yaml (/config/robot.yaml and /config/robot.local.yaml in the container). The browser never sends
+# a path. Only the parameters of nav_config_items.json can be changed.
+NAV_CONFIG_DIRECTORY = "config"
+MAXIMUM_NAV_CONFIG_BYTES = 1024 * 1024
+MAXIMUM_NAV_CONFIG_BODY_BYTES = 4096
+MAXIMUM_BACKUP_NAME_ATTEMPTS = 100
+# Backups of robot.local.yaml (robot.local.yaml.bak-<UTC time>-viewer) are kept up to this number, the newest ones.
+MAXIMUM_BACKUP_COUNT = 20
+BACKUP_NAME_PATTERN = re.compile(r"^robot\.local\.yaml\.bak-\d{8}T\d{6}Z(-\d+)?-viewer$")
+# Restarting nav stops the robot, so it is refused while the mission has a goal that is not finished (executing, which includes paused,
+# accepted or canceling). The goal status topic of the mission action is read with rclpy inside the nav container. Its publisher is
+# transient local, so a late subscriber gets the last status at once, but a mission that never ran a goal has published nothing:
+# "the publisher is there and nothing came within the grace time" therefore means no goal. A publisher that cannot be found (the mission node
+# is down or not discovered within the wait), a failing command and an output that is not exactly IDLE all refuse the restart.
+MISSION_STATUS_TOPIC = "/lightnav/mission/follow_waypoints/_action/status"
+MISSION_PUBLISHER_WAIT_SECONDS = 8
+MISSION_STATUS_GRACE_SECONDS = 3
+MISSION_PROBE_START_MARGIN_SECONDS = 20
+MISSION_PUBLISHER_NOT_FOUND_EXIT_CODE = 3
+# action_msgs/GoalStatus: 1 ACCEPTED, 2 EXECUTING, 3 CANCELING are not finished. 4 SUCCEEDED, 5 CANCELED, 6 ABORTED are.
+MISSION_UNFINISHED_STATUSES = (1, 2, 3)
+MISSION_PROBE_SCRIPT = """\
+import sys, time
+import rclpy
+from action_msgs.msg import GoalStatusArray
+from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
+TOPIC = "%(topic)s"
+rclpy.init()
+node = rclpy.create_node("viewer_mission_probe")
+received = []
+qos = QoSProfile(depth=1, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL, reliability=QoSReliabilityPolicy.RELIABLE)
+node.create_subscription(GoalStatusArray, TOPIC, received.append, qos)
+deadline = time.monotonic() + %(publisher_wait)s
+while node.count_publishers(TOPIC) == 0:
+    if time.monotonic() > deadline:
+        sys.exit(%(not_found_code)s)
+    rclpy.spin_once(node, timeout_sec=0.2)
+grace_end = time.monotonic() + %(grace)s
+while not received and time.monotonic() < grace_end:
+    rclpy.spin_once(node, timeout_sec=0.2)
+statuses = [entry.status for entry in received[-1].status_list] if received else []
+unfinished = [status for status in statuses if status in %(unfinished)s]
+print("ACTIVE " + " ".join(str(status) for status in unfinished) if unfinished else "IDLE")
+"""
+SAFETY_GATE_NODE_NAME = "safety_gate_node"
+# The lifecycle nodes robot.launch.py drives to active (the safety gate is one of them unless LIGHTNAV_SAFETY_GATE is false).
+NAV_LIFECYCLE_NODES = ("obstacle_monitor", "pose_adapter_node", "planner_node", "lightnav_mission", "controller_node", SAFETY_GATE_NODE_NAME)
+NAV_LIFECYCLE_TIMEOUT_SECONDS = 5
 # The browser never sends a path or an environment value. It sends one of these identifiers and the
 # manager converts it here, so the file the container reads is always one of the fixed ones below.
 # The files are mounted into the lightnav container by its compose.yaml (and compose.override.yaml on the robot PC).
@@ -251,8 +304,9 @@ def load_config(path):
     return data
 
 
-def run(arguments, *, environment=None, timeout=75):
-    return subprocess.run(arguments, env=environment, timeout=timeout, check=True, capture_output=True, text=True)
+def run(arguments, *, environment=None, timeout=75, input_text=None):
+    extra = {} if input_text is None else {"input": input_text}
+    return subprocess.run(arguments, env=environment, timeout=timeout, check=True, capture_output=True, text=True, **extra)
 
 
 class Manager:
@@ -260,6 +314,7 @@ class Manager:
         self.config = config
         self.environ = environ
         self.save_map_job = SaveMapJob()
+        self.nav_config_items = nav_config.load_items()
         for name in ("DRIVERS_DIR", "LIGHTNAV_DIR", "BAGS_DIR"):
             value = environ.get(name, "")
             if not value or not os.path.isabs(value) or not os.path.isdir(value):
@@ -381,6 +436,219 @@ class Manager:
             return SaveMapResult(is_success=False, message=f"save_map call failed (exit code {error.returncode})")
         return parse_save_map_output(completed.stdout)
 
+    def nav_config_path(self, file_name):
+        return Path(self.environ["LIGHTNAV_DIR"]) / NAV_CONFIG_DIRECTORY / file_name
+
+    def read_regular_file(self, path, *, is_required):
+        """Return (bytes, stat result), or (None, None) for a missing optional file. A symbolic link and anything but a regular file are refused."""
+        try:
+            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            if is_required:
+                raise ConflictError(f"{path.name} was not found") from None
+            return None, None
+        except OSError:
+            raise ConflictError(f"{path.name} cannot be opened") from None
+        with os.fdopen(descriptor, "rb") as file:
+            info = os.fstat(file.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MAXIMUM_NAV_CONFIG_BYTES:
+                raise ConflictError(f"{path.name} is not a regular file of a usual size")
+            return file.read(), info
+
+    @staticmethod
+    def decode_nav_config(data, name):
+        if data is None:
+            return None
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ConflictError(f"{name} is not UTF-8") from None
+
+    def read_nav_config_files(self):
+        """Return (robot.yaml bytes, robot.yaml stat, robot.local.yaml bytes or None)."""
+        base_data, base_info = self.read_regular_file(self.nav_config_path(nav_config.BASE_FILE), is_required=True)
+        overlay_data, _ = self.read_regular_file(self.nav_config_path(nav_config.OVERLAY_FILE), is_required=False)
+        return base_data, base_info, overlay_data
+
+    def read_nav_config(self):
+        """The values in effect for the allowlist (robot.local.yaml over robot.yaml) with where each comes from, and the hash a save has to quote."""
+        base_data, _, overlay_data = self.read_nav_config_files()
+        values, sources, unreadable = nav_config.read_values(
+            self.decode_nav_config(base_data, nav_config.BASE_FILE), self.decode_nav_config(overlay_data, nav_config.OVERLAY_FILE), self.nav_config_items)
+        return {
+            "sha256": nav_config.combined_sha256(base_data, overlay_data), "values": values, "sources": sources, "unreadable": unreadable,
+            "writable": self.is_nav_overlay_writable(),
+        }
+
+    def is_nav_overlay_writable(self):
+        path = self.nav_config_path(nav_config.OVERLAY_FILE)
+        directory_ok = os.access(path.parent, os.W_OK)
+        return directory_ok and (os.access(path, os.W_OK) if path.exists() else True)
+
+    def save_nav_config(self, body):
+        """Write the allowlisted parameters into robot.local.yaml (created when missing), after copying it. robot.yaml is only read. Call with ACTION_LOCK held."""
+        request = nav_config.parse_save_request(body, self.nav_config_items)
+        base_data, base_info, overlay_data = self.read_nav_config_files()
+        if nav_config.combined_sha256(base_data, overlay_data) != request.base_sha256:
+            raise ConflictError("robot.yaml or robot.local.yaml changed after it was read: read it again")
+        overlay_text = self.decode_nav_config(overlay_data, nav_config.OVERLAY_FILE)
+        new_text, applied = nav_config.apply_changes(
+            self.decode_nav_config(base_data, nav_config.BASE_FILE), overlay_text, request.changes, self.nav_config_items)
+        if not applied:
+            raise InvalidRequestError("no changes")
+        if not self.is_nav_overlay_writable():
+            raise ConflictError("robot.local.yaml cannot be written: the config directory is mounted read-only for the service manager")
+        path = self.nav_config_path(nav_config.OVERLAY_FILE)
+        backup_name = None
+        if overlay_data is not None:
+            backup_name = self.write_backup(path, overlay_data, base_info)
+        new_data = new_text.encode("utf-8")
+        if overlay_data is None:
+            self.create_overlay(path, new_data, base_info)
+        else:
+            # In place (the same inode) and with the owner kept: lightnav's container mounts this file.
+            self.overwrite_in_place(path, new_data)
+        if self.read_regular_file(path, is_required=True)[0] != new_data:
+            if overlay_data is None:
+                path.unlink()
+            else:
+                self.overwrite_in_place(path, overlay_data)
+            raise OSError("robot.local.yaml did not read back as written; the original was restored")
+        if backup_name is not None:
+            self.prune_backups(path.parent)
+        logging.info("nav config saved: %s", ", ".join(f"{change.item.node}.{change.item.name}" for change in applied))
+        return {
+            "ok": True, "backup": backup_name, "sha256": nav_config.combined_sha256(base_data, new_data),
+            "diff": nav_config.make_diff(overlay_text or "", new_text), "is_created": overlay_data is None,
+            "changes": [
+                {"node": change.item.node, "name": change.item.name, "before": change.before, "before_source": change.before_source, "after": change.after}
+                for change in applied
+            ],
+        }
+
+    @staticmethod
+    def create_overlay(path, data, base_info):
+        """Create robot.local.yaml with the owner and mode of robot.yaml (lightnav's container reads it as that user)."""
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, stat.S_IMODE(base_info.st_mode))
+        with os.fdopen(descriptor, "wb") as file:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+            try:
+                os.fchown(file.fileno(), base_info.st_uid, base_info.st_gid)
+                os.fchmod(file.fileno(), stat.S_IMODE(base_info.st_mode))
+            except OSError:
+                logging.warning("could not copy the owner of robot.yaml to robot.local.yaml")
+
+    @staticmethod
+    def write_backup(path, data, info):
+        """Copy robot.local.yaml next to it as robot.local.yaml.bak-<UTC time>-viewer (a number is added within a second). Return the name."""
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        for attempt in range(1, MAXIMUM_BACKUP_NAME_ATTEMPTS + 1):
+            name = f"{nav_config.OVERLAY_FILE}.bak-{stamp}{'' if attempt == 1 else f'-{attempt}'}-viewer"
+            try:
+                descriptor = os.open(path.with_name(name), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, stat.S_IMODE(info.st_mode))
+            except FileExistsError:
+                continue
+            with os.fdopen(descriptor, "wb") as file:
+                file.write(data)
+                file.flush()
+                os.fsync(file.fileno())
+                try:
+                    os.fchown(file.fileno(), info.st_uid, info.st_gid)
+                    os.fchmod(file.fileno(), stat.S_IMODE(info.st_mode))
+                except OSError:
+                    logging.warning("could not copy the owner of robot.yaml to a backup")
+            return name
+        raise OSError("no free name for the backup of robot.local.yaml")
+
+    @staticmethod
+    def prune_backups(directory, maximum_count=None):
+        """Keep the newest backups (by modification time) and delete the older ones. Only regular files with the backup name pattern."""
+        maximum_count = MAXIMUM_BACKUP_COUNT if maximum_count is None else maximum_count
+        backups = []
+        for path in directory.iterdir():
+            if BACKUP_NAME_PATTERN.match(path.name) and path.is_file() and not path.is_symlink():
+                backups.append((path.stat().st_mtime_ns, path.name, path))
+        for _, _, path in sorted(backups)[:max(0, len(backups) - maximum_count)]:
+            try:
+                path.unlink()
+            except OSError:
+                logging.warning("could not delete the old backup %s", path.name)
+
+    @staticmethod
+    def overwrite_in_place(path, data):
+        descriptor = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+        with os.fdopen(descriptor, "r+b") as file:
+            file.write(data)
+            file.truncate(len(data))
+            file.flush()
+            os.fsync(file.fileno())
+
+    def exec_in_nav(self, command, timeout, input_text=None):
+        """Run a bash command inside the nav container (`docker compose exec` skips the ENTRYPOINT, so `bash -lc` loads the ROS setup)."""
+        item = self.config[NAV_ID]
+        return run(self.compose(item) + ["exec", "-T", item["service"], "bash", "-lc", command], environment=self.environment(), timeout=timeout, input_text=input_text)
+
+    @staticmethod
+    def mission_probe_script(publisher_wait=MISSION_PUBLISHER_WAIT_SECONDS, grace=MISSION_STATUS_GRACE_SECONDS):
+        return MISSION_PROBE_SCRIPT % {
+            "topic": MISSION_STATUS_TOPIC, "publisher_wait": publisher_wait, "grace": grace,
+            "not_found_code": MISSION_PUBLISHER_NOT_FOUND_EXIT_CODE, "unfinished": MISSION_UNFINISHED_STATUSES,
+        }
+
+    def require_no_mission_running(self):
+        """Pass only when the mission has no unfinished goal. Anything that cannot be checked refuses (409): nav is not restarted."""
+        cannot_check = ConflictError("could not check whether a mission is running: nav was not restarted")
+        try:
+            completed = self.exec_in_nav(
+                "python3 -", MISSION_PUBLISHER_WAIT_SECONDS + MISSION_STATUS_GRACE_SECONDS + MISSION_PROBE_START_MARGIN_SECONDS,
+                input_text=self.mission_probe_script(),
+            )
+        except subprocess.CalledProcessError as error:
+            logging.error("mission state check exited with %s: %s", error.returncode, error.stderr)
+            raise cannot_check from None
+        except (subprocess.TimeoutExpired, OSError):
+            raise cannot_check from None
+        lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+        if lines == ["IDLE"]:
+            return
+        if len(lines) == 1 and lines[0].startswith("ACTIVE "):
+            raise ConflictError("a mission goal is not finished (executing, paused or canceling): stop it first, nav was not restarted")
+        raise cannot_check
+
+    def restart_nav(self):
+        """Restart nav so that it reads the config files again: only while nav runs and no mission follows a path; safety_gate is deactivated first.
+
+        Whether the nodes came back active is read afterwards with nav_lifecycle_states (the exit code of compose says nothing about it).
+        Call with ACTION_LOCK held.
+        """
+        item = self.config[NAV_ID]
+        if not self.status(NAV_ID)["running"]:
+            raise ConflictError("nav is not running: start it instead")
+        self.require_no_mission_running()
+        try:
+            self.exec_in_nav(f"ros2 lifecycle set /{SAFETY_GATE_NODE_NAME} deactivate", NAV_LIFECYCLE_TIMEOUT_SECONDS + 15)
+        except (subprocess.SubprocessError, OSError):
+            raise ConflictError("could not deactivate safety_gate_node: nav was not restarted") from None
+        run(self.compose(item) + ["restart", item["service"]], environment=self.environment())
+
+    def nav_lifecycle_states(self):
+        """The lifecycle state of each nav node (None when it cannot be read, for example while the container restarts)."""
+        script = "; ".join(
+            f'printf "%s " {name}; timeout {NAV_LIFECYCLE_TIMEOUT_SECONDS} ros2 lifecycle get /{name} 2>&1 | head -n 1' for name in NAV_LIFECYCLE_NODES
+        )
+        states = {name: None for name in NAV_LIFECYCLE_NODES}
+        try:
+            output = self.exec_in_nav(script, len(NAV_LIFECYCLE_NODES) * (NAV_LIFECYCLE_TIMEOUT_SECONDS + 3) + 10).stdout
+        except (subprocess.SubprocessError, OSError):
+            return {"nodes": states, "all_active": False}
+        for line in output.splitlines():
+            name, _, rest = line.partition(" ")
+            if name in states and rest.split():
+                states[name] = rest.split()[0]
+        return {"nodes": states, "all_active": all(state == "active" for state in states.values())}
+
     def status(self, key):
         item = self.config[key]
         if item.get("bag"):
@@ -424,11 +692,11 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def read_request_body(self):
+    def read_request_body(self, maximum_bytes=MAXIMUM_REQUEST_BODY_BYTES):
         if self.headers.get("Content-Type") != "application/json" or self.headers.get("Transfer-Encoding"):
             raise InvalidRequestError("body must be application/json with a length")
         length_text = self.headers.get("Content-Length", "")
-        if not length_text.isascii() or not length_text.isdecimal() or not 0 < int(length_text) <= MAXIMUM_REQUEST_BODY_BYTES:
+        if not length_text.isascii() or not length_text.isdecimal() or not 0 < int(length_text) <= maximum_bytes:
             raise InvalidRequestError("invalid body length")
         return self.rfile.read(int(length_text))
 
@@ -448,7 +716,13 @@ class Handler(BaseHTTPRequestHandler):
                 logging.exception("status failed")
                 self.respond(502, {"error": "status failed"})
             return
+        if parts == ["services", NAV_ID, "config"]:
+            self.handle_nav_config(); return
+        if parts == ["services", NAV_ID, "lifecycle"]:
+            self.handle_nav_lifecycle(); return
         allowed_actions = ("start", "stop", "save_map") if len(parts) > 1 and parts[1] == LOCALIZATION_ID else ("start", "stop")
+        if len(parts) > 1 and parts[1] == NAV_ID:
+            allowed_actions = ("start", "stop", "restart")
         if len(parts) != 3 or parts[0] != "services" or parts[1] not in self.manager.config or parts[2] not in allowed_actions:
             self.respond(404, {"error": "not found"}); return
         if self.command != "POST":
@@ -466,7 +740,9 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(400, {"error": str(error)}); return
         try:
             with ACTION_LOCK:
-                if parts[2] == "save_map":
+                if (parts[1], parts[2]) == (NAV_ID, "restart"):
+                    self.manager.restart_nav()
+                elif parts[2] == "save_map":
                     # Only the start is under the lock. The call itself takes minutes and must not hold up the other services.
                     self.manager.start_save_map()
                 elif (parts[1], parts[2]) == (LOCALIZATION_ID, "stop"):
@@ -487,6 +763,37 @@ class Handler(BaseHTTPRequestHandler):
         except (subprocess.SubprocessError, OSError, ValueError, KeyError):
             logging.exception("action %s %s failed", parts[1], parts[2])
             self.respond(502, {"error": "action failed"})
+
+    def handle_nav_config(self):
+        """GET reads the values of robot.yaml, POST writes the allowlisted ones. Both stay inside ACTION_LOCK so they never see a half-written file."""
+        try:
+            if self.command == "GET":
+                if self.headers.get("Content-Length", "0") != "0" or self.headers.get("Transfer-Encoding"):
+                    raise InvalidRequestError("body not allowed")
+                with ACTION_LOCK:
+                    result = self.manager.read_nav_config()
+            elif self.command == "POST":
+                body = self.read_request_body(MAXIMUM_NAV_CONFIG_BODY_BYTES)
+                with ACTION_LOCK:
+                    result = self.manager.save_nav_config(body)
+            else:
+                self.respond(405, {"error": "method not allowed"}); return
+        except (InvalidRequestError, nav_config.NavConfigRequestError) as error:
+            self.respond(400, {"error": str(error)}); return
+        except (ConflictError, nav_config.NavConfigFileError) as error:
+            self.respond(409, {"error": str(error)}); return
+        except (subprocess.SubprocessError, OSError, ValueError, KeyError):
+            logging.exception("nav config %s failed", self.command)
+            self.respond(502, {"error": "nav config failed"}); return
+        self.respond(200, result)
+
+    def handle_nav_lifecycle(self):
+        """GET the lifecycle states of the nav nodes. No action lock: reading must not wait for a restart, and nothing is changed."""
+        if self.command != "GET":
+            self.respond(405, {"error": "method not allowed"}); return
+        if self.headers.get("Content-Length", "0") != "0" or self.headers.get("Transfer-Encoding"):
+            self.respond(400, {"error": "body not allowed"}); return
+        self.respond(200, self.manager.nav_lifecycle_states())
 
     def send_error(self, code, message=None, explain=None):
         if code == 501:

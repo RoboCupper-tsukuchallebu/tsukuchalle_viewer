@@ -7,7 +7,8 @@
 .teleop-speed-reason { color: var(--muted); }
 .teleop-speed-result.is-error { color: var(--danger); font-weight: 700; }
 
-.lightnav-tuning { min-width: 0; max-width: 100%; overflow-wrap: anywhere; margin-top: 2rem; }
+.lightnav-tuning, .nav-config { min-width: 0; max-width: 100%; overflow-wrap: anywhere; margin-top: 2rem; }
+.nav-config-diff { max-width: 100%; overflow-x: auto; white-space: pre; font-size: 0.85rem; padding: 8px; border: 1px solid var(--muted); }
 .tuning-group { margin-bottom: 1.5rem; }
 .tuning-item { margin-bottom: 1rem; }
 .tuning-item p { margin: 0.25rem 0; }

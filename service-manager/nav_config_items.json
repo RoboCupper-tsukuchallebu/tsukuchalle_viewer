@@ -1,0 +1,21 @@
+[
+  {"node": "obstacle_monitor", "name": "inflation_radius_m", "type": "float", "minimum": 0, "maximum": 5, "zero_allowed": true, "decimals": 2},
+  {"node": "obstacle_monitor", "name": "blind_radius_m", "type": "float", "minimum": 0, "maximum": 5, "zero_allowed": true, "decimals": 2},
+  {"node": "obstacle_monitor", "name": "memory_max_age_s", "type": "float", "minimum": 0, "maximum": 600, "zero_allowed": false, "decimals": 1},
+  {"node": "obstacle_monitor", "name": "memory_unobserved_max_age_s", "type": "float", "minimum": 0, "maximum": 600, "zero_allowed": false, "decimals": 1},
+  {"node": "obstacle_monitor", "name": "stop_zone_x_m", "type": "float", "minimum": 0, "maximum": 5, "zero_allowed": true, "decimals": 2},
+  {"node": "obstacle_monitor", "name": "stop_zone_y_half_m", "type": "float", "minimum": 0, "maximum": 3, "zero_allowed": true, "decimals": 2},
+  {"node": "obstacle_monitor", "name": "slow_zone_x_m", "type": "float", "minimum": 0, "maximum": 5, "zero_allowed": true, "decimals": 2},
+  {"node": "obstacle_monitor", "name": "slow_zone_y_half_m", "type": "float", "minimum": 0, "maximum": 3, "zero_allowed": true, "decimals": 2},
+  {"node": "controller_node", "name": "v_max", "type": "float", "minimum": 0, "maximum": 0.8, "zero_allowed": false, "decimals": 2},
+  {"node": "controller_node", "name": "arc_length_m", "type": "float", "minimum": 0, "maximum": 10, "zero_allowed": false, "decimals": 2},
+  {"node": "controller_node", "name": "arc_candidate_count", "type": "integer", "minimum": 1, "maximum": 99, "zero_allowed": false, "decimals": 0},
+  {"node": "controller_node", "name": "v_avoid", "type": "float", "minimum": 0, "maximum": 0.8, "zero_allowed": false, "decimals": 2},
+  {"node": "controller_node", "name": "w_max", "type": "float", "minimum": 0, "maximum": 0.6, "zero_allowed": false, "decimals": 2},
+  {"node": "controller_node", "name": "local_goal_distance_m", "type": "float", "minimum": 0, "maximum": 10, "zero_allowed": false, "decimals": 2},
+  {"node": "controller_node", "name": "local_plan_min_clearance_m", "type": "float", "minimum": 0, "maximum": 2, "zero_allowed": true, "decimals": 2},
+  {"node": "controller_node", "name": "local_plan_full_speed_clearance_m", "type": "float", "minimum": 0, "maximum": 5, "zero_allowed": false, "decimals": 2},
+  {"node": "controller_node", "name": "local_plan_speed_check_m", "type": "float", "minimum": 0, "maximum": 5, "zero_allowed": false, "decimals": 2},
+  {"node": "lightnav_mission", "name": "default_arrival_radius_m", "type": "float", "minimum": 0, "maximum": 10, "zero_allowed": false, "decimals": 2},
+  {"node": "lightnav_mission", "name": "final_arrival_radius_m", "type": "float", "minimum": 0, "maximum": 10, "zero_allowed": false, "decimals": 2}
+]
