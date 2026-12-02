@@ -2,8 +2,10 @@
 import json
 import logging
 import os
+import re
 import subprocess
 import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,6 +29,17 @@ LOCALIZATION_PARAMS_VARIABLE = "LIGHTNAV_LOCALIZATION_PARAMS"
 MODE_ARGUMENT_PREFIX = "mode:="
 PARAMS_ARGUMENT_PREFIX = "params_file:="
 MAXIMUM_REQUEST_BODY_BYTES = 256
+# Saving a map with loop closures (lightnav `~/save_map`) takes minutes: about 3 minutes for a 37-minute run on a Mac, and the robot PC
+# may be slower. nginx cuts a request after 180 s, so the save runs in a background thread and the browser reads its result from GET /services.
+SAVE_MAP_SERVICE_NAME = "/localization_node/save_map"
+SAVE_MAP_SERVICE_TYPE = "std_srvs/srv/Trigger"
+# Upper limit of the wait for the response. When it is exceeded the call is killed inside the container, but the node may keep saving.
+SAVE_MAP_TIMEOUT_SECONDS = 900
+# The outer subprocess timeout is longer than the `timeout` inside the container, so the inner one fires first and the exit code tells why.
+SAVE_MAP_OUTER_MARGIN_SECONDS = 30
+TIMEOUT_KILLED_EXIT_CODE = 137
+SERVICE_RESPONSE_PATTERN = re.compile(r"success=(True|False), message=(?P<quote>['\"])(?P<message>.*)(?P=quote)\)", re.DOTALL)
+LOOP_CLOSURES_PATTERN = re.compile(r"loop closures: (off|\d+)")
 # Fixed list of recorded topics (Issue #12). Only topics whose message types exist in the drivers image:
 # lightnav_msgs (status topics) and velodyne_msgs (/velodyne_packets) are not in it.
 # A topic that nobody publishes yet is recorded from the moment it appears (ros2 bag record discovery).
@@ -62,6 +75,80 @@ class ConflictError(ValueError):
 class LocalizationSelection:
     mode: str
     params: str
+
+
+@dataclass(frozen=True)
+class SaveMapState:
+    state: str = "idle"  # idle / running / succeeded / failed
+    message: str | None = None
+    # "off" when the node did not close loops, the number of closures as text, None when the message does not say.
+    loop_closures: str | None = None
+    started_at: float | None = None
+    finished_at: float | None = None
+
+
+@dataclass(frozen=True)
+class SaveMapResult:
+    is_success: bool
+    message: str
+    loop_closures: str | None = None
+
+
+def parse_save_map_output(output):
+    """Read `success=` and `message=` from the text `ros2 service call` prints for a Trigger response."""
+    match = SERVICE_RESPONSE_PATTERN.search(output)
+    if match is None:
+        return SaveMapResult(is_success=False, message="unexpected response from save_map")
+    message = match.group("message")
+    loop_closures_match = LOOP_CLOSURES_PATTERN.search(message)
+    loop_closures = loop_closures_match.group(1) if loop_closures_match else None
+    return SaveMapResult(is_success=match.group(1) == "True", message=message, loop_closures=loop_closures)
+
+
+class SaveMapJob:
+    """The state of the one save_map call. Every change replaces the whole state under the lock."""
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.current = SaveMapState()
+        # Counts the calls and the resets. A call that outlives its container (stopped from outside) must not write into a newer state.
+        self.generation = 0
+
+    def try_begin(self):
+        """Return the generation of the new call, or None when a call is already running."""
+        with self.lock:
+            if self.current.state == "running":
+                return None
+            self.generation += 1
+            self.current = SaveMapState(state="running", started_at=self.clock())
+            return self.generation
+
+    def finish(self, generation, result):
+        with self.lock:
+            if generation != self.generation:
+                return
+            self.current = SaveMapState(
+                state="succeeded" if result.is_success else "failed", message=result.message,
+                loop_closures=result.loop_closures, started_at=self.current.started_at, finished_at=self.clock(),
+            )
+
+    def reset(self):
+        with self.lock:
+            self.generation += 1
+            self.current = SaveMapState()
+
+    def is_running(self):
+        with self.lock:
+            return self.current.state == "running"
+
+    def snapshot(self):
+        with self.lock:
+            current = self.current
+        elapsed_seconds = None
+        if current.started_at is not None:
+            elapsed_seconds = int((current.finished_at if current.finished_at is not None else self.clock()) - current.started_at)
+        return {"state": current.state, "message": current.message, "loop_closures": current.loop_closures, "elapsed_seconds": elapsed_seconds}
 
 
 def parse_localization_selection(body):
@@ -123,6 +210,7 @@ class Manager:
     def __init__(self, config, environ):
         self.config = config
         self.environ = environ
+        self.save_map_job = SaveMapJob()
         for name in ("DRIVERS_DIR", "LIGHTNAV_DIR", "BAGS_DIR"):
             value = environ.get(name, "")
             if not value or not os.path.isabs(value) or not os.path.isdir(value):
@@ -147,6 +235,9 @@ class Manager:
         # "up -d" on a running container would recreate it with the new settings, which stops a mapping run without asking.
         if selection is not None and self.status(key)["running"]:
             raise ConflictError("stop localization first")
+        # Stopping in the middle of the loop closure leaves the map of the previous stage, so the caller has to wait for the save.
+        if key == LOCALIZATION_ID and action == "stop" and self.save_map_job.is_running():
+            raise ConflictError("the map is being saved")
         environment = self.environment(selection)
         if item.get("bag"):
             containers = run(["docker", "ps", "-a", "--filter", "name=^/bag-rec$", "--format", "{{.State}}"] ).stdout.splitlines()
@@ -163,6 +254,50 @@ class Manager:
         else:
             arguments = ["up", "-d", "--no-deps", item["service"]] if action == "start" else ["stop", item["service"]]
             run(self.compose(item) + arguments, environment=environment)
+        if key == LOCALIZATION_ID:
+            # The container is new after a start and gone after a stop, so a result of the old one no longer applies.
+            self.save_map_job.reset()
+
+    def start_save_map(self):
+        """Start `~/save_map` in a background thread and return the thread. The result is read from status()."""
+        item = self.config[LOCALIZATION_ID]
+        status = self.status(LOCALIZATION_ID)
+        if not status["running"]:
+            raise ConflictError("localization is not running")
+        if status["mode"] != "mapping":
+            raise ConflictError("localization is not in mapping mode")
+        generation = self.save_map_job.try_begin()
+        if generation is None:
+            raise ConflictError("the map is already being saved")
+        thread = threading.Thread(target=self.run_save_map, args=(item, generation), daemon=True)
+        thread.start()
+        return thread
+
+    def run_save_map(self, item, generation):
+        try:
+            result = self.call_save_map(item)
+        except Exception:  # The state must not stay "running" whatever went wrong.
+            logging.exception("save_map crashed")
+            result = SaveMapResult(is_success=False, message="save_map could not be called")
+        self.save_map_job.finish(generation, result)
+        logging.info("save_map %s", "success" if result.is_success else "failed")
+
+    def call_save_map(self, item):
+        # `docker compose exec` skips the ENTRYPOINT, so `bash -lc` loads the ROS setup (the same way as lightnav's deploy.sh).
+        # `timeout` inside the container: killing only the docker client would leave `ros2 service call` waiting for the service forever.
+        command = f'exec timeout -s KILL {SAVE_MAP_TIMEOUT_SECONDS} ros2 service call {SAVE_MAP_SERVICE_NAME} {SAVE_MAP_SERVICE_TYPE} "{{}}"'
+        arguments = self.compose(item) + ["exec", "-T", item["service"], "bash", "-lc", command]
+        timeout_message = f"no response within {SAVE_MAP_TIMEOUT_SECONDS} s (the node may still be saving)"
+        try:
+            completed = run(arguments, environment=self.environment(), timeout=SAVE_MAP_TIMEOUT_SECONDS + SAVE_MAP_OUTER_MARGIN_SECONDS)
+        except subprocess.TimeoutExpired:
+            return SaveMapResult(is_success=False, message=timeout_message)
+        except subprocess.CalledProcessError as error:
+            logging.error("save_map call exited with %s: %s", error.returncode, error.stderr)
+            if error.returncode == TIMEOUT_KILLED_EXIT_CODE:
+                return SaveMapResult(is_success=False, message=timeout_message)
+            return SaveMapResult(is_success=False, message=f"save_map call failed (exit code {error.returncode})")
+        return parse_save_map_output(completed.stdout)
 
     def status(self, key):
         item = self.config[key]
@@ -183,14 +318,14 @@ class Manager:
         result = {"id": key, "running": running, "started_at": details["State"]["StartedAt"] if running else None, "image_tag": details["Config"]["Image"]}
         if key == LOCALIZATION_ID:
             mode, params = read_running_selection(details["Config"].get("Cmd") or []) if running else (None, None)
-            result.update(mode=mode, params=params)
+            result.update(mode=mode, params=params, save_map=self.save_map_job.snapshot() if running else SaveMapJob().snapshot())
         return result
 
     @staticmethod
     def stopped_status(key):
         result = {"id": key, "running": False, "started_at": None, "image_tag": None}
         if key == LOCALIZATION_ID:
-            result.update(mode=None, params=None)
+            result.update(mode=None, params=None, save_map=SaveMapJob().snapshot())
         return result
 
 
@@ -229,7 +364,8 @@ class Handler(BaseHTTPRequestHandler):
                 logging.exception("status failed")
                 self.respond(502, {"error": "status failed"})
             return
-        if len(parts) != 3 or parts[0] != "services" or parts[1] not in self.manager.config or parts[2] not in ("start", "stop"):
+        allowed_actions = ("start", "stop", "save_map") if len(parts) > 1 and parts[1] == LOCALIZATION_ID else ("start", "stop")
+        if len(parts) != 3 or parts[0] != "services" or parts[1] not in self.manager.config or parts[2] not in allowed_actions:
             self.respond(404, {"error": "not found"}); return
         if self.command != "POST":
             self.respond(405, {"error": "method not allowed"}); return
@@ -243,6 +379,11 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(400, {"error": str(error)}); return
         try:
             with ACTION_LOCK:
+                if parts[2] == "save_map":
+                    # Only the start is under the lock. The call itself takes minutes and must not hold up the other services.
+                    self.manager.start_save_map()
+                    logging.info("action %s %s started", parts[1], parts[2])
+                    self.respond(202, {"ok": True}); return
                 self.manager.action(parts[1], parts[2], selection)
             logging.info("action %s %s success", parts[1], parts[2])
             self.respond(200, {"ok": True})

@@ -57,6 +57,8 @@ body { margin: 0; background: var(--background); color: var(--text); font: 14px/
 .confirm-dialog { width: min(480px, 100%); padding: 16px; background: var(--surface); border-radius: 8px; border: 1px solid var(--border); }
 .confirm-warning { padding: 8px; font-weight: 700; color: var(--warning); border: 1px solid var(--warning); border-radius: 4px; }
 .confirm-dialog button { min-height: 44px; margin-right: 8px; }
+.confirm-checkbox { display: flex; align-items: center; gap: 8px; min-height: 44px; margin: 8px 0; }
+.confirm-checkbox input { width: 24px; height: 24px; flex: none; }
 .confirm-button { background: var(--accent); color: #fff; border: none; border-radius: 6px; padding: 0 16px; }
 
 .satellites-panel { min-width: 0; overflow-wrap: anywhere; }

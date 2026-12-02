@@ -119,8 +119,13 @@ test("動いている localization のモードと設定を表示し、選択欄
   gate.enable();
   panel.querySelector("button")?.click();
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("止めると data/map の地図が上書きされます。");
+  // 「保存してから止める」を外すと、これまでどおり停止だけを送る。
+  const checkbox = document.querySelector<HTMLInputElement>('[data-control="confirm-checkbox"]');
+  expect(checkbox?.checked).toBe(true);
+  if (checkbox) checkbox.checked = false;
   document.querySelector<HTMLButtonElement>('[data-role="confirm"]')?.click();
   await vi.waitFor(() => { expect(fetchMock).toHaveBeenCalledWith("/api/services/localization/stop", { method: "POST", headers: { "X-Requested-With": "tsukuchalle-viewer" } }); });
+  expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/stop"]);
   cleanUp();
 });
 
@@ -161,4 +166,205 @@ test("状態が変わらない間は描き直さず、開いている選択欄�
   await vi.advanceTimersByTimeAsync(100);
   expect(panel.querySelector("button")?.disabled).toBe(false);
   cleanUp(); vi.useRealTimers();
+});
+
+
+// --- 止める前の save_map ---
+
+const runningMapping = { ...stoppedLocalization, running: true, started_at: "2026-12-02T00:00:00Z", image_tag: "example", mode: "mapping", params: "indoor" };
+const idleSaveMap = { state: "idle", message: null, loop_closures: null, elapsed_seconds: null };
+const savedWithLoops = { state: "succeeded", message: "saved 120 keyframes, 98000 map points to /data/map; loop closures: 4; 187.3 s", loop_closures: "4", elapsed_seconds: 187 };
+
+function postedPaths(fetchMock: ReturnType<typeof vi.fn>): string[] {
+  const calls = fetchMock.mock.calls as [string, { method?: string } | undefined][];
+  return calls.filter(([, init]) => init?.method === "POST").map(([url]) => url);
+}
+
+// GET /api/services が返す localization の save_map を、呼ぶたびに saveMapStates の先頭から進める（最後の値は繰り返す）。
+function mountMappingWithSaveMap(saveMapStates: unknown[], options: { saveMapResponse?: { ok: boolean; status: number } } = {}) {
+  let polls = 0;
+  const fetchMock = vi.fn().mockImplementation((url: string, init?: { method?: string }) => {
+    if (init?.method === "POST") {
+      const response = url.endsWith("/save_map") ? options.saveMapResponse ?? { ok: true, status: 202 } : { ok: true, status: 200 };
+      return Promise.resolve({ ...response, json: () => Promise.resolve({ ok: response.ok }) });
+    }
+    const saveMap = saveMapStates[Math.min(polls, saveMapStates.length - 1)];
+    polls += 1;
+    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([{ ...runningMapping, save_map: saveMap }]) });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const panel = document.createElement("div");
+  document.body.append(panel);
+  const gate = new WriteGate();
+  const dispose = mountPanel(panel, { writeGate: gate } as PanelContext);
+  gate.enable();
+  return { panel, fetchMock, cleanUp: () => { dispose(); panel.remove(); vi.unstubAllGlobals(); vi.useRealTimers(); document.querySelector(".confirm-overlay")?.remove(); } };
+}
+
+function statusText(panel: HTMLElement): string {
+  return panel.querySelector('[role="status"]')?.textContent ?? "";
+}
+
+async function openStopDialog(panel: HTMLElement) {
+  await vi.waitFor(() => { expect(panel.querySelector("button")).not.toBeNull(); });
+  panel.querySelector("button")?.click();
+}
+
+function confirmDialog() {
+  document.querySelector<HTMLButtonElement>('[data-role="confirm"]')?.click();
+}
+
+test("mapping の停止の確認画面に「ループクロージャ付きで保存してから止める」を既定オンで出し、機体を止める旨と設定の条件を書く", async () => {
+  const { panel, cleanUp } = mountMappingWithSaveMap([idleSaveMap]);
+  await openStopDialog(panel);
+  const dialog = document.querySelector('[role="dialog"]');
+  expect(dialog?.textContent).toContain("ループクロージャ付きで保存してから止める");
+  expect(dialog?.textContent).toContain("機体を止めてから");
+  expect(dialog?.textContent).toContain("loop_closure_enabled");
+  expect(document.querySelector<HTMLInputElement>('[data-control="confirm-checkbox"]')?.checked).toBe(true);
+  cleanUp();
+});
+
+test("localization モードの停止の確認画面には保存の項目を出さず、停止だけを送る", async () => {
+  const localizationMode = { ...runningMapping, mode: "localization", save_map: idleSaveMap };
+  const fetchMock = vi.fn().mockImplementation((_url: string, init?: { method?: string }) =>
+    Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(init?.method === "POST" ? { ok: true } : [localizationMode]) }));
+  vi.stubGlobal("fetch", fetchMock);
+  const panel = document.createElement("div"); document.body.append(panel);
+  const gate = new WriteGate();
+  const dispose = mountPanel(panel, { writeGate: gate } as PanelContext);
+  gate.enable();
+  await openStopDialog(panel);
+  expect(document.querySelector('[data-control="confirm-checkbox"]')).toBeNull();
+  expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("save_map");
+  confirmDialog();
+  await vi.waitFor(() => { expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/stop"]); });
+  dispose(); panel.remove(); vi.unstubAllGlobals();
+});
+
+test("保存が終わるまで止めず、進行を出し、成功してから停止を送る", async () => {
+  vi.useFakeTimers();
+  const { panel, fetchMock, cleanUp } = mountMappingWithSaveMap([idleSaveMap, { ...idleSaveMap, state: "running", elapsed_seconds: 40 }, savedWithLoops]);
+  await vi.advanceTimersByTimeAsync(100);
+  panel.querySelector("button")?.click();
+  confirmDialog();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/save_map"]);
+  expect(statusText(panel)).toContain("地図を保存しています");
+  expect(panel.querySelector("button")?.disabled).toBe(true);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(statusText(panel)).toContain("経過 40 秒");
+  expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/save_map"]);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/save_map", "/api/services/localization/stop"]);
+  expect(statusText(panel)).toContain("loop closures: 4");
+  expect(statusText(panel)).toContain("停止しました。");
+  expect(statusText(panel)).not.toContain("行われませんでした");
+  cleanUp();
+});
+
+test("ノードがループを閉じなかった（loop closures: off）ときは、その旨を結果に添える", async () => {
+  vi.useFakeTimers();
+  const saved = { state: "succeeded", message: "saved 3 keyframes, 10 map points to /data/map; loop closures: off; 1.0 s", loop_closures: "off", elapsed_seconds: 1 };
+  const { panel, cleanUp } = mountMappingWithSaveMap([idleSaveMap, saved]);
+  await vi.advanceTimersByTimeAsync(100);
+  panel.querySelector("button")?.click();
+  confirmDialog();
+  await vi.advanceTimersByTimeAsync(2100);
+  expect(statusText(panel)).toContain("ループ閉じ込みは行われませんでした");
+  cleanUp();
+});
+
+test("保存に失敗したら止めず、「止めない」を選ぶと停止を送らない", async () => {
+  vi.useFakeTimers();
+  const failed = { state: "failed", message: "batch optimization with loop closures failed", loop_closures: null, elapsed_seconds: 30 };
+  const { panel, fetchMock, cleanUp } = mountMappingWithSaveMap([idleSaveMap, failed]);
+  await vi.advanceTimersByTimeAsync(100);
+  panel.querySelector("button")?.click();
+  confirmDialog();
+  await vi.advanceTimersByTimeAsync(2100);
+  const dialog = document.querySelector('[role="dialog"]');
+  expect(dialog?.textContent).toContain("batch optimization with loop closures failed");
+  expect(dialog?.textContent).toContain("ループ閉じ込みなしの保存になります");
+  expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/save_map"]);
+  document.querySelector<HTMLButtonElement>('[data-role="cancel"]')?.click();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/save_map"]);
+  expect(statusText(panel)).toContain("停止はしていません");
+  expect(panel.querySelector("button")?.disabled).toBe(false);
+  cleanUp();
+});
+
+test("保存に失敗しても、「ループなしで止める」を選べば停止を送る", async () => {
+  vi.useFakeTimers();
+  const failed = { state: "failed", message: "no response within 900 s (the node may still be saving)", loop_closures: null, elapsed_seconds: 900 };
+  const { panel, fetchMock, cleanUp } = mountMappingWithSaveMap([idleSaveMap, failed]);
+  await vi.advanceTimersByTimeAsync(100);
+  panel.querySelector("button")?.click();
+  confirmDialog();
+  await vi.advanceTimersByTimeAsync(2100);
+  confirmDialog();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/save_map", "/api/services/localization/stop"]);
+  cleanUp();
+});
+
+test("保存を始められなかった（409 など）ときは停止を送らない", async () => {
+  vi.useFakeTimers();
+  const { panel, fetchMock, cleanUp } = mountMappingWithSaveMap([idleSaveMap], { saveMapResponse: { ok: false, status: 409 } });
+  await vi.advanceTimersByTimeAsync(100);
+  panel.querySelector("button")?.click();
+  confirmDialog();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/save_map"]);
+  expect(statusText(panel)).toContain("停止はしていません");
+  cleanUp();
+});
+
+test("状態を続けて読めないときは、止めずに待つのをやめる", async () => {
+  vi.useFakeTimers();
+  let polls = 0;
+  const fetchMock = vi.fn().mockImplementation((_url: string, init?: { method?: string }) => {
+    if (init?.method === "POST") return Promise.resolve({ ok: true, status: 202, json: () => Promise.resolve({ ok: true }) });
+    polls += 1;
+    return polls === 1
+      ? Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([{ ...runningMapping, save_map: idleSaveMap }]) })
+      : Promise.reject(new Error("network"));
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const panel = document.createElement("div"); document.body.append(panel);
+  const gate = new WriteGate();
+  const dispose = mountPanel(panel, { writeGate: gate } as PanelContext);
+  gate.enable();
+  await vi.advanceTimersByTimeAsync(100);
+  panel.querySelector("button")?.click();
+  confirmDialog();
+  await vi.advanceTimersByTimeAsync(2000 * 6);
+  // 待つのをやめたあとの状態取得も失敗するので、最後の文は「取得できません」になる。どちらでも停止は送らない。
+  expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/save_map"]);
+  expect(statusText(panel)).toContain("取得できません");
+  expect(panel.querySelector("button")?.disabled).toBe(false);
+  dispose(); panel.remove(); vi.unstubAllGlobals(); vi.useRealTimers();
+});
+
+test("保存中（ページを開き直した場合を含む）は停止を押せず、進行を行に出す。終われば結果を出し、保存済みなら確認画面に項目を出さない", async () => {
+  vi.useFakeTimers();
+  const { panel, cleanUp } = mountMappingWithSaveMap([{ ...idleSaveMap, state: "running", elapsed_seconds: 75 }, savedWithLoops]);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(panel.querySelector("button")?.disabled).toBe(true);
+  expect(panel.querySelector('[data-control="save-map-status"]')?.textContent).toContain("経過 75 秒");
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(panel.querySelector("button")?.disabled).toBe(false);
+  expect(panel.querySelector('[data-control="save-map-status"]')?.textContent).toContain("loop closures: 4");
+  panel.querySelector("button")?.click();
+  expect(document.querySelector('[data-control="confirm-checkbox"]')).toBeNull();
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("ループ閉じ込み付きの保存は済んでいます");
+  cleanUp();
+});
+
+test("古い service-manager（save_map が無い）でも、mapping の停止の確認画面が出る", async () => {
+  const { panel, cleanUp } = mountMappingWithSaveMap([undefined]);
+  await openStopDialog(panel);
+  expect(document.querySelector('[data-control="confirm-checkbox"]')).not.toBeNull();
+  cleanUp();
 });

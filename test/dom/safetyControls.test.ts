@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createViewerConnections } from "../../src/connection/connections.ts";
-import { requestConfirmation } from "../../src/control/confirmDialog.ts";
+import { requestConfirmation, requestConfirmationWithResult } from "../../src/control/confirmDialog.ts";
 import { WriteGate } from "../../src/control/writeGate.ts";
 import { storageKeys } from "../../src/config.ts";
 import type { PanelContext } from "../../src/layout/panelContext.ts";
@@ -228,6 +228,53 @@ describe("確認の画面", () => {
     // Assert
     await expect(cancelled).resolves.toBe(false);
     await expect(escaped).resolves.toBe(false);
+  });
+
+  test("項目を付けなければ checkbox は出ず、isChecked は false", async () => {
+    // Arrange
+    const pending = requestConfirmationWithResult(request);
+
+    // Act
+    const hasCheckbox = document.querySelector('[data-control="confirm-checkbox"]') !== null;
+    document.querySelector<HTMLButtonElement>('[data-role="confirm"]')?.click();
+
+    // Assert
+    expect(hasCheckbox).toBe(false);
+    await expect(pending).resolves.toEqual({ isConfirmed: true, isChecked: false });
+  });
+
+  test("項目は既定の選びで出て、外した結果を返す。Enter では送られない", async () => {
+    // Arrange
+    const checkedByDefault = requestConfirmationWithResult({ ...request, checkbox: { label: "保存してから止める", isCheckedByDefault: true } });
+    const input = document.querySelector<HTMLInputElement>('[data-control="confirm-checkbox"]');
+    const enter = key("Enter");
+
+    // Act
+    input?.dispatchEvent(enter);
+    const wasChecked = input?.checked;
+    if (input) input.checked = false;
+    document.querySelector<HTMLButtonElement>('[data-role="confirm"]')?.click();
+
+    // Assert
+    expect(document.querySelector(".confirm-dialog")).toBeNull();
+    expect(wasChecked).toBe(true);
+    expect(enter.defaultPrevented).toBe(true);
+    await expect(checkedByDefault).resolves.toEqual({ isConfirmed: true, isChecked: false });
+  });
+
+  test("項目を既定でオフにでき、ラベルを出す", async () => {
+    // Arrange
+    const pending = requestConfirmationWithResult({ ...request, checkbox: { label: "保存してから止める", isCheckedByDefault: false } });
+
+    // Act
+    const label = document.querySelector(".confirm-checkbox")?.textContent;
+    const isChecked = document.querySelector<HTMLInputElement>('[data-control="confirm-checkbox"]')?.checked;
+    document.querySelector<HTMLButtonElement>('[data-role="cancel"]')?.click();
+
+    // Assert
+    expect(label).toContain("保存してから止める");
+    expect(isChecked).toBe(false);
+    await expect(pending).resolves.toMatchObject({ isConfirmed: false });
   });
 
   test("注意（実行中の goal を置き換える）を目立たせて出す", () => {

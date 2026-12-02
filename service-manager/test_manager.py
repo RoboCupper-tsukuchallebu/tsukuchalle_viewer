@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import subprocess
 import threading
 import unittest
 from http.client import HTTPConnection
@@ -194,7 +195,7 @@ class LocalizationSelectionTests(unittest.TestCase):
             with self.assertRaises(ValueError): manager_module.load_config("unused")
 
 
-class LocalizationRequestTests(unittest.TestCase):
+class ManagerServerTestCase(unittest.TestCase):
     def setUp(self):
         self.manager = manager_module.Manager(SERVICE_CONFIG, TEST_ENVIRONMENT)
         manager_module.Handler.manager = self.manager
@@ -216,6 +217,8 @@ class LocalizationRequestTests(unittest.TestCase):
 
     JSON_HEADERS = {"Content-Type": "application/json"}
 
+
+class LocalizationRequestTests(ManagerServerTestCase):
     def test_valid_selection_reaches_the_manager(self):
         with patch.object(self.manager, "action") as action:
             status, _ = self.post("/services/localization/start", json.dumps({"mode": "mapping", "params": "indoor"}), self.JSON_HEADERS)
@@ -265,6 +268,197 @@ class LocalizationRequestTests(unittest.TestCase):
         for path in ("/services/localization_mapping/start", "/services/localization_localization/start"):
             status, _ = self.post(path)
             self.assertEqual(status, 404)
+
+
+SAVE_MAP_SUCCESS_OUTPUT = """waiting for service to become available...
+requester: making request: std_srvs.srv.Trigger_Request()
+
+response:
+std_srvs.srv.Trigger_Response(success=True, message='saved 120 keyframes, 98000 map points to /data/map; loop closures: 4; 187.3 s')
+"""
+
+
+def trigger_output(*, success, message):
+    return f"response:\nstd_srvs.srv.Trigger_Response(success={success}, message={message!r})\n"
+
+
+class ParseSaveMapOutputTests(unittest.TestCase):
+    def test_success_with_loop_closures(self):
+        result = manager_module.parse_save_map_output(SAVE_MAP_SUCCESS_OUTPUT)
+        self.assertEqual((result.is_success, result.loop_closures), (True, "4"))
+        self.assertTrue(result.message.startswith("saved 120 keyframes"))
+
+    def test_loop_closures_off_and_unknown(self):
+        off = manager_module.parse_save_map_output(trigger_output(success=True, message="saved 3 keyframes, 10 map points to /data/map; loop closures: off; 1.0 s"))
+        self.assertEqual((off.is_success, off.loop_closures), (True, "off"))
+        already = manager_module.parse_save_map_output(trigger_output(success=True, message="map already saved (no keyframe added since)"))
+        self.assertEqual((already.is_success, already.loop_closures), (True, None))
+
+    def test_failure_message_with_quotes_and_semicolons(self):
+        result = manager_module.parse_save_map_output(trigger_output(success=False, message="batch optimization with loop closures failed: can't converge; retry"))
+        self.assertEqual((result.is_success, result.message), (False, "batch optimization with loop closures failed: can't converge; retry"))
+
+    def test_unparseable_output_is_a_failure(self):
+        for output in ("", "waiting for service to become available...", "Traceback (most recent call last):\n  boom", "success=True"):
+            with self.subTest(output=output):
+                self.assertFalse(manager_module.parse_save_map_output(output).is_success)
+
+
+class SaveMapTests(unittest.TestCase):
+    def setUp(self):
+        self.manager = manager_module.Manager(SERVICE_CONFIG, TEST_ENVIRONMENT)
+
+    def start_with(self, run, *, running=True, mode="mapping", output=SAVE_MAP_SUCCESS_OUTPUT):
+        run.return_value = Mock(stdout=output)
+        with patch.object(self.manager, "status", return_value={"running": running, "mode": mode}):
+            return self.manager.start_save_map()
+
+    @patch.object(manager_module, "run")
+    def test_calls_the_service_inside_the_container_with_a_timeout(self, run):
+        self.start_with(run).join()
+        timeout = manager_module.SAVE_MAP_TIMEOUT_SECONDS
+        run.assert_called_once_with(
+            ["docker", "compose", "--project-directory", "/tmp", "exec", "-T", "localization", "bash", "-lc",
+             f'exec timeout -s KILL {timeout} ros2 service call /localization_node/save_map std_srvs/srv/Trigger "{{}}"'],
+            environment={"PATH": "/bin"}, timeout=timeout + manager_module.SAVE_MAP_OUTER_MARGIN_SECONDS,
+        )
+
+    @patch.object(manager_module, "run")
+    def test_success_is_kept_in_the_state(self, run):
+        self.start_with(run).join()
+        state = self.manager.save_map_job.snapshot()
+        self.assertEqual((state["state"], state["loop_closures"]), ("succeeded", "4"))
+        self.assertIn("saved 120 keyframes", state["message"])
+
+    @patch.object(manager_module, "run")
+    def test_failure_response_is_kept_in_the_state(self, run):
+        self.start_with(run, output=trigger_output(success=False, message="not in mapping mode")).join()
+        state = self.manager.save_map_job.snapshot()
+        self.assertEqual((state["state"], state["message"]), ("failed", "not in mapping mode"))
+
+    @patch.object(manager_module, "run")
+    def test_exit_code_timeout_and_crash_end_as_failures(self, run):
+        cases = [
+            (subprocess.TimeoutExpired("docker", 1), "no response within"),
+            (subprocess.CalledProcessError(manager_module.TIMEOUT_KILLED_EXIT_CODE, "docker"), "no response within"),
+            (subprocess.CalledProcessError(1, "docker", stderr="no such container"), "exit code 1"),
+            (RuntimeError("boom"), "could not be called"),
+        ]
+        for error, expected in cases:
+            with self.subTest(error=error):
+                self.manager.save_map_job.reset()
+                run.side_effect = error
+                with patch.object(self.manager, "status", return_value={"running": True, "mode": "mapping"}):
+                    self.manager.start_save_map().join()
+                state = self.manager.save_map_job.snapshot()
+                self.assertEqual(state["state"], "failed")
+                self.assertIn(expected, state["message"])
+
+    @patch.object(manager_module, "run")
+    def test_refused_unless_localization_runs_in_mapping_mode(self, run):
+        for running, mode in ((False, None), (True, "localization"), (True, None)):
+            with self.subTest(running=running, mode=mode), self.assertRaises(manager_module.ConflictError):
+                self.start_with(run, running=running, mode=mode)
+        run.assert_not_called()
+        self.assertEqual(self.manager.save_map_job.snapshot()["state"], "idle")
+
+    @patch.object(manager_module, "run")
+    def test_second_call_is_refused_while_running(self, run):
+        self.assertIsNotNone(self.manager.save_map_job.try_begin())
+        with self.assertRaises(manager_module.ConflictError):
+            self.start_with(run)
+        run.assert_not_called()
+
+    @patch.object(manager_module, "run")
+    def test_stop_is_refused_while_saving_and_allowed_after_a_failure(self, run):
+        self.manager.save_map_job.try_begin()
+        with self.assertRaises(manager_module.ConflictError):
+            self.manager.action("localization", "stop")
+        run.assert_not_called()
+        self.manager.save_map_job.finish(1, manager_module.SaveMapResult(is_success=False, message="failed"))
+        self.manager.action("localization", "stop")
+        run.assert_called_once_with(["docker", "compose", "--project-directory", "/tmp", "stop", "localization"], environment={"PATH": "/bin"})
+        self.assertEqual(self.manager.save_map_job.snapshot()["state"], "idle")
+
+    @patch.object(manager_module, "run")
+    def test_other_services_stop_while_the_map_is_saving(self, run):
+        self.manager.save_map_job.try_begin()
+        self.manager.action("drive", "stop")
+        run.assert_called_once()
+
+    @patch.object(manager_module, "run")
+    def test_start_resets_the_previous_result(self, run):
+        generation = self.manager.save_map_job.try_begin()
+        self.manager.save_map_job.finish(generation, manager_module.SaveMapResult(is_success=True, message="ok"))
+        with patch.object(self.manager, "status", return_value={"running": False}):
+            self.manager.action("localization", "start", manager_module.LocalizationSelection(mode="mapping", params="indoor"))
+        self.assertEqual(self.manager.save_map_job.snapshot()["state"], "idle")
+
+    def test_a_late_result_does_not_overwrite_a_newer_state(self):
+        job = manager_module.SaveMapJob()
+        old_generation = job.try_begin()
+        job.reset()
+        job.finish(old_generation, manager_module.SaveMapResult(is_success=True, message="old"))
+        self.assertEqual(job.snapshot()["state"], "idle")
+
+    def test_elapsed_seconds_follow_the_clock_and_stop_at_the_end(self):
+        now = [100.0]
+        job = manager_module.SaveMapJob(clock=lambda: now[0])
+        self.assertIsNone(job.snapshot()["elapsed_seconds"])
+        generation = job.try_begin()
+        now[0] = 142.9
+        self.assertEqual((job.snapshot()["state"], job.snapshot()["elapsed_seconds"]), ("running", 42))
+        job.finish(generation, manager_module.SaveMapResult(is_success=True, message="ok"))
+        now[0] = 500.0
+        self.assertEqual(job.snapshot()["elapsed_seconds"], 42)
+
+    @patch.object(manager_module, "run")
+    def test_status_of_localization_has_the_save_map_state_only_while_running(self, run):
+        self.manager.save_map_job.try_begin()
+        run.side_effect = [Mock(stdout="container\n"), Mock(stdout=inspect_output(running=True, command=localization_command("mapping")))]
+        self.assertEqual(self.manager.status("localization")["save_map"]["state"], "running")
+        run.side_effect = [Mock(stdout="")]
+        self.assertEqual(self.manager.status("localization")["save_map"]["state"], "idle")
+        run.side_effect = [Mock(stdout="container\n"), Mock(stdout=inspect_output(running=True, command=localization_command("mapping")))]
+        self.assertNotIn("save_map", self.manager.status("nav"))
+
+
+class SaveMapRequestTests(ManagerServerTestCase):
+    def test_save_map_starts_in_the_background_and_answers_202(self):
+        with patch.object(self.manager, "start_save_map") as start_save_map, patch.object(self.manager, "action") as action:
+            status, _ = self.post("/services/localization/save_map")
+        self.assertEqual(status, 202)
+        start_save_map.assert_called_once_with()
+        action.assert_not_called()
+
+    def test_conflict_is_409(self):
+        with patch.object(self.manager, "start_save_map", side_effect=manager_module.ConflictError("not mapping")):
+            status, _ = self.post("/services/localization/save_map")
+        self.assertEqual(status, 409)
+
+    def test_save_map_exists_for_localization_only_and_refuses_a_body(self):
+        with patch.object(self.manager, "start_save_map") as start_save_map:
+            for path in ("/services/drive/save_map", "/services/bag_record/save_map", "/services/localization/save-map"):
+                with self.subTest(path=path):
+                    self.assertEqual(self.post(path)[0], 404)
+            self.assertEqual(self.post("/services/localization/save_map", json.dumps({"mode": "mapping"}), self.JSON_HEADERS)[0], 400)
+        start_save_map.assert_not_called()
+
+    def test_the_request_does_not_wait_for_the_call_and_does_not_hold_the_action_lock(self):
+        release = threading.Event()
+        def slow_call(item):
+            release.wait(5)
+            return manager_module.SaveMapResult(is_success=True, message="saved")
+        with patch.object(self.manager, "status", return_value={"running": True, "mode": "mapping"}), patch.object(self.manager, "call_save_map", side_effect=slow_call):
+            self.assertEqual(self.post("/services/localization/save_map")[0], 202)
+            self.assertTrue(manager_module.ACTION_LOCK.acquire(timeout=1))
+            manager_module.ACTION_LOCK.release()
+            self.assertEqual(self.post("/services/localization/stop")[0], 409)
+            release.set()
+            for _ in range(100):
+                if not self.manager.save_map_job.is_running(): break
+                threading.Event().wait(0.02)
+        self.assertEqual(self.manager.save_map_job.snapshot()["state"], "succeeded")
 
 
 if __name__ == "__main__": unittest.main()
