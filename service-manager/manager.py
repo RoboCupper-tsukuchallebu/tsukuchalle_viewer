@@ -4,12 +4,29 @@ import logging
 import os
 import subprocess
 import threading
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import MappingProxyType
 from urllib.parse import urlsplit
 
-IDS = {"drive", "teleop", "joy", "mux", "nav", "localization_mapping", "localization_localization", "bag_record"}
+IDS = {"drive", "teleop", "joy", "mux", "nav", "localization", "bag_record"}
+LOCALIZATION_ID = "localization"
+# The browser never sends a path or an environment value. It sends one of these identifiers and the
+# manager converts it here, so the file the container reads is always one of the fixed ones below.
+# The files are mounted into the lightnav container by its compose.yaml (and compose.override.yaml on the robot PC).
+LOCALIZATION_MODES = ("mapping", "localization")
+LOCALIZATION_PARAMS_FILES = MappingProxyType({
+    "robot": "/config/robot.yaml",  # outdoor, with GNSS
+    "outdoor_nognss": "/config/localization_outdoor_nognss.yaml",  # outdoor, without GNSS
+    "indoor": "/config/localization_indoor.yaml",  # indoor
+})
+LOCALIZATION_MODE_VARIABLE = "LIGHTNAV_LOCALIZATION_MODE"
+LOCALIZATION_PARAMS_VARIABLE = "LIGHTNAV_LOCALIZATION_PARAMS"
+MODE_ARGUMENT_PREFIX = "mode:="
+PARAMS_ARGUMENT_PREFIX = "params_file:="
+MAXIMUM_REQUEST_BODY_BYTES = 256
 # Fixed list of recorded topics (Issue #12). Only topics whose message types exist in the drivers image:
 # lightnav_msgs (status topics) and velodyne_msgs (/velodyne_packets) are not in it.
 # A topic that nobody publishes yet is recorded from the moment it appears (ros2 bag record discovery).
@@ -33,6 +50,53 @@ ACTION_LOCK = threading.Lock()
 STATUS_LOCK = threading.Lock()
 
 
+class InvalidRequestError(ValueError):
+    """The request is malformed or asks for a value outside the allowlist (HTTP 400)."""
+
+
+class ConflictError(ValueError):
+    """The request is valid but the current state does not allow it (HTTP 409)."""
+
+
+@dataclass(frozen=True)
+class LocalizationSelection:
+    mode: str
+    params: str
+
+
+def parse_localization_selection(body):
+    """Validate the body of POST /services/localization/start. Only identifiers are accepted."""
+    try:
+        data = json.loads(body)
+    except (UnicodeDecodeError, ValueError):
+        raise InvalidRequestError("body must be a JSON object") from None
+    if not isinstance(data, dict) or set(data) != {"mode", "params"}:
+        raise InvalidRequestError("body must have exactly mode and params")
+    mode, params = data["mode"], data["params"]
+    if not isinstance(mode, str) or mode not in LOCALIZATION_MODES:
+        raise InvalidRequestError("unknown mode")
+    if not isinstance(params, str) or params not in LOCALIZATION_PARAMS_FILES:
+        raise InvalidRequestError("unknown params")
+    return LocalizationSelection(mode=mode, params=params)
+
+
+def read_running_selection(container_command):
+    """Read the mode and params identifiers back from the arguments the container was started with.
+
+    A value that is not in the allowlist (for example a hand-written file) becomes None.
+    """
+    mode = None
+    params = None
+    files_to_identifiers = {file: identifier for identifier, file in LOCALIZATION_PARAMS_FILES.items()}
+    for argument in container_command:
+        if argument.startswith(MODE_ARGUMENT_PREFIX):
+            value = argument[len(MODE_ARGUMENT_PREFIX):]
+            mode = value if value in LOCALIZATION_MODES else None
+        elif argument.startswith(PARAMS_ARGUMENT_PREFIX):
+            params = files_to_identifiers.get(argument[len(PARAMS_ARGUMENT_PREFIX):])
+    return mode, params
+
+
 def load_config(path):
     data = json.loads(Path(path).read_text())
     if not isinstance(data, dict) or set(data) != IDS:
@@ -40,13 +104,13 @@ def load_config(path):
     expected = {
         "drive": ("DRIVERS_DIR", "drive"), "teleop": ("DRIVERS_DIR", "teleop"),
         "joy": ("DRIVERS_DIR", "joy"), "mux": ("DRIVERS_DIR", "mux"),
-        "nav": ("LIGHTNAV_DIR", "nav"), "localization_mapping": ("LIGHTNAV_DIR", "localization"),
-        "localization_localization": ("LIGHTNAV_DIR", "localization"), "bag_record": ("DRIVERS_DIR", "drive"),
+        "nav": ("LIGHTNAV_DIR", "nav"), "localization": ("LIGHTNAV_DIR", "localization"),
+        "bag_record": ("DRIVERS_DIR", "drive"),
     }
     for key, item in data.items():
-        if not isinstance(item, dict) or set(item) - {"project", "service", "mode", "bag"} or (item.get("project"), item.get("service")) != expected[key]:
+        if not isinstance(item, dict) or set(item) - {"project", "service", "bag"} or (item.get("project"), item.get("service")) != expected[key]:
             raise ValueError("invalid service definition")
-        if item.get("mode") != ({"localization_mapping": "mapping", "localization_localization": "localization"}.get(key)) or item.get("bag", False) is not (key == "bag_record"):
+        if item.get("bag", False) is not (key == "bag_record"):
             raise ValueError("invalid service options")
     return data
 
@@ -68,20 +132,22 @@ class Manager:
         path = self.environ[item["project"]]
         return ["docker", "compose", "--project-directory", path]
 
-    def environment(self, item):
+    def environment(self, selection=None):
         # Do not let the manager's environment override the project's .env.
         result = {name: value for name, value in self.environ.items() if name in ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG")}
-        if "mode" in item:
-            result["LIGHTNAV_LOCALIZATION_MODE"] = item["mode"]
+        if selection is not None:
+            result[LOCALIZATION_MODE_VARIABLE] = selection.mode
+            result[LOCALIZATION_PARAMS_VARIABLE] = LOCALIZATION_PARAMS_FILES[selection.params]
         return result
 
-    def action(self, key, action):
+    def action(self, key, action, selection=None):
         item = self.config[key]
-        environment = self.environment(item)
-        if "mode" in item and action == "start":
-            other = "localization_localization" if key == "localization_mapping" else "localization_mapping"
-            if self.status(other)["running"]:
-                raise ValueError("stop the other localization mode first")
+        if (selection is not None) != (key == LOCALIZATION_ID and action == "start"):
+            raise InvalidRequestError("selection is required for localization start only")
+        # "up -d" on a running container would recreate it with the new settings, which stops a mapping run without asking.
+        if selection is not None and self.status(key)["running"]:
+            raise ConflictError("stop localization first")
+        environment = self.environment(selection)
         if item.get("bag"):
             containers = run(["docker", "ps", "-a", "--filter", "name=^/bag-rec$", "--format", "{{.State}}"] ).stdout.splitlines()
             if containers and containers[0] == "running":
@@ -103,21 +169,29 @@ class Manager:
         if item.get("bag"):
             names = run(["docker", "ps", "-a", "--filter", "name=^/bag-rec$", "--format", "{{.ID}}"] ).stdout.splitlines()
         else:
-            result = run(self.compose(item) + ["ps", "-a", "-q", item["service"]], environment=self.environment(item))
+            result = run(self.compose(item) + ["ps", "-a", "-q", item["service"]], environment=self.environment())
             names = result.stdout.splitlines()
         if not names:
-            return {"id": key, "running": False, "started_at": None, "image_tag": None}
+            return self.stopped_status(key)
         details_list = json.loads(run(["docker", "inspect", *names]).stdout)
         if not item.get("bag"):
             details_list = [entry for entry in details_list if (entry["Config"].get("Labels") or {}).get("com.docker.compose.oneoff") != "True"]
         if not details_list:
-            return {"id": key, "running": False, "started_at": None, "image_tag": None}
+            return self.stopped_status(key)
         details = details_list[0]
         running = details["State"]["Running"]
-        if "mode" in item:
-            settings = details["Config"].get("Cmd") or []
-            running = running and "mode:=" + item["mode"] in settings
-        return {"id": key, "running": running, "started_at": details["State"]["StartedAt"] if running else None, "image_tag": details["Config"]["Image"]}
+        result = {"id": key, "running": running, "started_at": details["State"]["StartedAt"] if running else None, "image_tag": details["Config"]["Image"]}
+        if key == LOCALIZATION_ID:
+            mode, params = read_running_selection(details["Config"].get("Cmd") or []) if running else (None, None)
+            result.update(mode=mode, params=params)
+        return result
+
+    @staticmethod
+    def stopped_status(key):
+        result = {"id": key, "running": False, "started_at": None, "image_tag": None}
+        if key == LOCALIZATION_ID:
+            result.update(mode=None, params=None)
+        return result
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -130,6 +204,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    def read_request_body(self):
+        if self.headers.get("Content-Type") != "application/json" or self.headers.get("Transfer-Encoding"):
+            raise InvalidRequestError("body must be application/json with a length")
+        length_text = self.headers.get("Content-Length", "")
+        if not length_text.isascii() or not length_text.isdecimal() or not 0 < int(length_text) <= MAXIMUM_REQUEST_BODY_BYTES:
+            raise InvalidRequestError("invalid body length")
+        return self.rfile.read(int(length_text))
 
     def handle_request(self):
         if self.headers.get("Host") not in (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"):
@@ -151,13 +233,23 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(404, {"error": "not found"}); return
         if self.command != "POST":
             self.respond(405, {"error": "method not allowed"}); return
-        if self.headers.get("Content-Length", "0") != "0" or self.headers.get("Transfer-Encoding"):
-            self.respond(400, {"error": "body not allowed"}); return
+        selection = None
+        try:
+            if (parts[1], parts[2]) == (LOCALIZATION_ID, "start"):
+                selection = parse_localization_selection(self.read_request_body())
+            elif self.headers.get("Content-Length", "0") != "0" or self.headers.get("Transfer-Encoding"):
+                raise InvalidRequestError("body not allowed")
+        except InvalidRequestError as error:
+            self.respond(400, {"error": str(error)}); return
         try:
             with ACTION_LOCK:
-                self.manager.action(parts[1], parts[2])
+                self.manager.action(parts[1], parts[2], selection)
             logging.info("action %s %s success", parts[1], parts[2])
             self.respond(200, {"ok": True})
+        except InvalidRequestError as error:
+            self.respond(400, {"error": str(error)})
+        except ConflictError as error:
+            self.respond(409, {"error": str(error)})
         except (subprocess.SubprocessError, OSError, ValueError):
             logging.exception("action %s %s failed", parts[1], parts[2])
             self.respond(502, {"error": "action failed"})

@@ -147,7 +147,28 @@ lightnav_sim と書き込み用 bridge を起動し、点群を購読したま�
 
 サービス管理は Docker ソケットを扱うため、**root と同等の権限**を持ちます。管理 API はループバックだけで待ち受け、nginx の `/api/services` は Host と Origin の許可リストで制限します。GET で Origin が無い場合は Referer の origin を検査し、どちらも無ければ拒否します。cross-site の要求も拒否します。許可リストに登録するのは信頼できる接続先だけにしてください。書き込みスイッチは既定で無効で、各操作に確認画面が出ます。画面の停止は非常停止ではありません。
 
-地図作成と自己位置推定の切り替えには、実行中の localization を先に停止してください。停止は Compose の SIGINT と猶予時間を使い地図の保存を待ちます。地図作成は既存の地図を上書きします。rosbag は固定トピックを `BAGS_DIR` に記録し、停止時は SIGINT で終了を待ちます。記録には drivers のイメージが必要です。
+#### localization のモードと設定
+
+「サービス」のタブの localization では、起動の前にモードと設定ファイルを選びます。選んだ内容は確認画面にも出ます。起動後は、今動いているモードと設定を表示します。
+
+| 選ぶもの | 識別子 | 意味（lightweight-nav-stack の `LIGHTNAV_LOCALIZATION_*`） |
+|---|---|---|
+| モード | `localization`（既定） | 自己位置推定。`LIGHTNAV_LOCALIZATION_MODE=localization` |
+| モード | `mapping` | 地図作成。`LIGHTNAV_LOCALIZATION_MODE=mapping` |
+| 設定 | `robot`（既定） | 屋外 GNSS あり。`LIGHTNAV_LOCALIZATION_PARAMS=/config/robot.yaml` |
+| 設定 | `outdoor_nognss` | 屋外 GNSS なし。`/config/localization_outdoor_nognss.yaml` |
+| 設定 | `indoor` | 室内。`/config/localization_indoor.yaml` |
+
+- **地図作成を選んだ localization は、止めると `data/map` の地図が上書きされます。** 画面の注意書きと、起動・停止の確認画面に出ます。停止は Compose の SIGINT と猶予時間を使い、地図の保存を待ちます（lightnav の README では、ここから止めると `save_map` は呼ばれず、ループ閉じ込みなしの地図が保存されます。ループを閉じた地図が要るときは、止める前にロボット側で `save_map` を呼んでください）。
+- 画面（ブラウザ）が送るのは識別子だけです。サーバ（`service-manager/manager.py`）が許可リストで環境変数に変換し、`docker compose up -d --no-deps localization` に渡します。パスや任意の文字列は受け付けません。不正な値は 400 で拒否します。
+- 稼働中の localization に起動を求めると 409 で拒否します。モードや設定を変えるときは、先に停止してください（起動し直しで動いている地図作成が止まるのを防ぐためです）。
+- 今動いているモードと設定は、コンテナの起動引数（`mode:=`、`params_file:=`）から読み取ります。許可リストに無い値（手で起動した設定など）は「不明」と表示します。
+- 選択肢のファイルは、ロボット PC の lightnav の Compose がコンテナにマウントしているものだけが使えます。`robot.yaml` と `localization_indoor.yaml` は lightweight-nav-stack の `docker/compose.yaml` が、`localization_outdoor_nognss.yaml` は現地の `compose.override.yaml`（lightweight-nav-stack の `docker/config/field/` に例があります）がマウントします。マウントが無い設定を選ぶと、コンテナの中に設定ファイルが無いので localization は正常に動きません（起動の要求は成功と表示されることがあります）。
+- 画面の選択は、ブラウザには覚えません。ページを開き直すと既定（自己位置推定、屋外 GNSS あり）に戻ります。
+
+API（nginx の `/api/services` の先）: `POST /services/localization/start` は本文に `{"mode": "<識別子>", "params": "<識別子>"}`（`Content-Type: application/json`、`mode` と `params` の 2 つだけ）が必須です。`POST /services/localization/stop` と他のサービスの操作は本文を付けません。`GET /services` の localization には `mode` と `params`（動いていないときは `null`）が付きます。以前の `localization_mapping` と `localization_localization` は無くなりました（ビューアの画面と service_manager を同じ版にしてください）。
+
+rosbag は固定トピックを `BAGS_DIR` に記録し、停止時は SIGINT で終了を待ちます。記録には drivers のイメージが必要です。
 
 記録するトピック（`service-manager/manager.py` の `TOPICS`。画面からは変えられません）:
 
