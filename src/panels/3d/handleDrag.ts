@@ -74,6 +74,17 @@ export function attachHandleDragHandler(
   let active: ActiveDrag | undefined;
   /** 今押されている pointer（2 本目以降の指を見分けるため）。 */
   const pressedPointerIds = new Set<number>();
+  /**
+   * 2 本目の指でドラッグを取り消したあと、すべての指が離れるまでカメラを止め、pointerdown を OrbitControls に渡さない。
+   * 渡すと、OrbitControls は 2 本目だけを 1 本指の回転として受け、1 本目と 2 本目の pointermove が交互に基準になって、カメラが毎回大きく振れる。
+   * 値は、止める前の controls.enabled。
+   */
+  let gestureLock: { wasControlsEnabled: boolean } | undefined;
+  const unlockGesture = () => {
+    if (!gestureLock) return;
+    controls.enabled = isInitialPoseMode() ? false : gestureLock.wasControlsEnabled;
+    gestureLock = undefined;
+  };
   const groundAt = (event: PointerEvent) => {
     const rectangle = canvas.getBoundingClientRect();
     const position = new Vector2(
@@ -114,11 +125,21 @@ export function attachHandleDragHandler(
   const pointerDown = (event: PointerEvent) => {
     const hasOtherPointer = [...pressedPointerIds].some((pointerId) => pointerId !== event.pointerId);
     pressedPointerIds.add(event.pointerId);
+    if (gestureLock) {
+      event.stopImmediatePropagation();
+      return;
+    }
     if (active) {
-      // つかんでいる間にほかの pointer（2 本目の指）が押されたら、ピンチなどとみなして取り消し、カメラに任せる。
-      const stalePointerId = active.pointerId;
+      // つかんでいる間にほかの pointer（2 本目の指）が押されたら、ピンチなどとみなして取り消す。
+      // すべての指が離れるまでカメラは止めたままにし、この指の pointerdown もカメラに渡さない。
+      const drag = active;
       cancel();
-      if (event.pointerId !== stalePointerId) return;
+      if (event.pointerId !== drag.pointerId) {
+        gestureLock = { wasControlsEnabled: drag.wasControlsEnabled };
+        controls.enabled = false;
+        event.stopImmediatePropagation();
+        return;
+      }
     }
     // 初期位置の設定モード中は、点の上でもつかまない（押した位置は initialPoseHandler が初期位置に使う）。
     // 2 本目以降の指（isPrimary でない、またはほかの pointer が押されている）もつかまない。
@@ -168,6 +189,7 @@ export function attachHandleDragHandler(
   };
   const pointerRelease = (event: PointerEvent) => {
     pressedPointerIds.delete(event.pointerId);
+    if (pressedPointerIds.size === 0) unlockGesture();
   };
   const pointerCancel = (event: PointerEvent) => {
     if (active && event.pointerId === active.pointerId) cancel();
@@ -190,6 +212,7 @@ export function attachHandleDragHandler(
   window.addEventListener("keydown", keyDown);
   return () => {
     cancel();
+    unlockGesture();
     releaseMode();
     canvas.removeEventListener("pointerdown", pointerDown, { capture: true });
     canvas.removeEventListener("pointermove", pointerMove);

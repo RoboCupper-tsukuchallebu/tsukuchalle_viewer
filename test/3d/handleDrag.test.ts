@@ -377,7 +377,7 @@ describe("目印をつかんで動かす", () => {
 describe("2 本指の操作", () => {
   const touch = (pointerId: number, isPrimary: boolean) => ({ pointerType: "touch", pointerId, isPrimary });
 
-  it("ピンチの 1 本目が点の近くでも、2 本目の指が押された時点で取り消し、位置は元のまま、カメラを戻す", () => {
+  it("ピンチの 1 本目が点の近くでも、2 本目の指が押された時点で取り消し、位置は元のまま。全部の指が離れるまでカメラは止め、離れたら戻す", () => {
     // Arrange: 1 本目の指で点をつかみ、しきい値を超えて動かしたあと。
     const owner = createOwner([{ x: 0, y: 0 }]);
     release = registerDragHandles(owner);
@@ -393,13 +393,14 @@ describe("2 本指の操作", () => {
     fire("pointerdown", clientOf(camera, 5, 5), touch(2, false));
     fire("pointermove", clientOf(camera, 2, 2), touch(1, true));
     fire("pointerup", clientOf(camera, 2, 2), touch(1, true));
-    fire("pointerup", clientOf(camera, 5, 5), touch(2, false));
 
-    // Assert: 2 本目はカメラ操作に渡り、確定しない。
+    // Assert: 確定しない。2 本目の pointerdown はカメラ（OrbitControls）に渡さず、1 本残っている間はカメラを止めたままにする。
     expect(owner.onCancel).toHaveBeenCalledWith(0);
     expect(owner.onCommit).not.toHaveBeenCalled();
+    expect(controls.enabled).toBe(false);
+    expect(bubbledPointerDown).not.toHaveBeenCalled();
+    fire("pointerup", clientOf(camera, 5, 5), touch(2, false));
     expect(controls.enabled).toBe(true);
-    expect(bubbledPointerDown).toHaveBeenCalledTimes(1);
   });
 
   it("ドラッグを始める前に 2 本目が押されたら、何も変えず、そのあとの動きでも点を動かさない", () => {
@@ -410,7 +411,9 @@ describe("2 本指の操作", () => {
     fire("pointerdown", clientOf(camera, 0, 0), touch(1, true));
     fire("pointerdown", clientOf(camera, 5, 5), touch(2, false));
     fire("pointermove", clientOf(camera, 2, 2), touch(1, true));
+    expect(controls.enabled, "指が残っている間は止めたまま").toBe(false);
     fire("pointerup", clientOf(camera, 2, 2), touch(1, true));
+    fire("pointerup", clientOf(camera, 5, 5), touch(2, false));
 
     expect(owner.onPreview).not.toHaveBeenCalled();
     expect(owner.onCommit).not.toHaveBeenCalled();
