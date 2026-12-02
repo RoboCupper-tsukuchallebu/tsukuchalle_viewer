@@ -211,7 +211,7 @@ export function navConfigWarnings(changes: readonly NavConfigChange[]): string[]
 
 export const restartConfirmationWarnings: readonly string[] = [
   "nav を起動し直すと、ロボットは止まります。実行中の mission は切れます。",
-  "mission が走行中（FOLLOWING / PLANNING）のときは、起動し直しを断られます。先に停止してください。",
+  "mission の goal が終わっていない（走行中・計画中・一時停止中）ときは、起動し直しを断られます。先に停止してください。確かめられないときも断られます。",
   "起動し直す前に safety_gate を deactivate します。起動し直しのあと、ノードがすべて active になったかを確かめて、結果を出します。",
   "起動し直したあとの値は、設定ファイルの値になります（画面で実行時に変えた値は、設定ファイルと同じでなければ消えます）。",
 ];
@@ -250,8 +250,23 @@ export function navConfigSaveBlockedReason(input: NavConfigApplyConditionInput):
   return null;
 }
 
+/** mission の feedback の状態のうち、起動し直しを断るもの（走行中・計画中・一時停止中）。 */
+export const missionStatesBlockingRestart: readonly string[] = ["FOLLOWING", "PLANNING", "PAUSED"];
+
+/**
+ * feedback の状態が新しいうえで、走行中・計画中・一時停止中なら、その理由。そうでなければ null。
+ * feedback は走行中だけ出る。古い（出なくなった）状態は、終わった mission の最後の値なので、断る理由にしない。
+ * 受け取っていないときも null（service-manager が goal の状態を見て断る）。
+ */
+export function missionRestartBlockedReason(state: unknown, ageMs: number | undefined, staleThresholdMs: number): string | null {
+  if (typeof state !== "string" || ageMs === undefined || ageMs > staleThresholdMs || !missionStatesBlockingRestart.includes(state)) {
+    return null;
+  }
+  return state === "PAUSED" ? "mission が一時停止中です。止めてから押してください" : `mission が走行中です（${state}）。止めてから押してください`;
+}
+
 /** 「nav を起動し直す」を押せない理由。押せるなら null。 */
-export function navRestartBlockedReason(input: { isWriteEnabled: boolean; hasWritingConnection: boolean; isBusy: boolean }): string | null {
+export function navRestartBlockedReason(input: { isWriteEnabled: boolean; hasWritingConnection: boolean; isBusy: boolean; missionReason?: string | null }): string | null {
   if (!input.hasWritingConnection) {
     return "閲覧先を変えているので、この画面は使えません";
   }
@@ -261,5 +276,5 @@ export function navRestartBlockedReason(input: { isWriteEnabled: boolean; hasWri
   if (input.isBusy) {
     return "前の操作の返事を待っています";
   }
-  return null;
+  return input.missionReason ?? null;
 }

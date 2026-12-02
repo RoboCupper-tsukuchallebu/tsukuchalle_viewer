@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 // ノードの状態を読む間隔と上限を短くする（実際は 3 秒・90 秒）。
 vi.mock("../../src/config.ts", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../src/config.ts")>()), navLifecyclePollIntervalMs: 5, navLifecycleTimeoutMs: 120 }));
 
+import { actionRoot } from "../../src/control/missionClient.ts";
 import { WriteGate } from "../../src/control/writeGate.ts";
+import { TopicStore } from "../../src/store/topicStore.ts";
 import type { PanelContext } from "../../src/layout/panelContext.ts";
 import { mountNavConfigSection } from "../../src/panels/parameters/navConfigSection.ts";
 
@@ -50,11 +52,13 @@ function setUp(options: SetUpOptions = {}) {
   });
   vi.stubGlobal("fetch", fetchMock);
   const gate = new WriteGate();
+  const clock = { nowMs: 1_000_000 };
+  const topicStore = new TopicStore(() => clock.nowMs);
   const container = document.createElement("div");
   document.body.append(container);
   const connections = { writing: options.hasWritingConnection === false ? null : {} };
-  const dispose = mountNavConfigSection(container, { writeGate: gate, connections } as unknown as PanelContext);
-  return { container, gate, calls, dispose };
+  const dispose = mountNavConfigSection(container, { writeGate: gate, connections, topicStore } as unknown as PanelContext);
+  return { container, gate, calls, dispose, topicStore, clock };
 }
 
 function element(container: HTMLElement, selector: string): HTMLElement;
@@ -198,6 +202,57 @@ describe("設定ファイルへの保存", () => {
   });
 });
 
+describe("mission の feedback で起動し直しを押せなくする", () => {
+  const feedbackTopic = `${actionRoot}/feedback`;
+
+  test.each(["FOLLOWING", "PLANNING", "PAUSED"])("feedback が新しくて %s なら、押せず、理由を出す", async (state) => {
+    const { container, gate, topicStore, dispose } = setUp();
+    await vi.waitFor(() => { expect(element(container, '[data-nav-config="v_max-file"]').textContent).toContain("0.30"); });
+    gate.enable();
+    expect(buttonOf(container, '[data-nav-config="restart"]').disabled).toBe(false);
+    topicStore.put(feedbackTopic, { state }, 0n);
+    expect(buttonOf(container, '[data-nav-config="restart"]').disabled).toBe(true);
+    expect(element(container, '[data-nav-config="restart-reason"]').textContent).toContain(state === "PAUSED" ? "一時停止中" : `走行中です（${state}）`);
+    dispose();
+  });
+
+  test("IDLE なら押せる。feedback が古くなったら（出なくなったら）押せるようになる", async () => {
+    const { container, gate, topicStore, clock, dispose } = setUp();
+    await vi.waitFor(() => { expect(element(container, '[data-nav-config="v_max-file"]').textContent).toContain("0.30"); });
+    gate.enable();
+    topicStore.put(feedbackTopic, { state: "IDLE" }, 0n);
+    expect(buttonOf(container, '[data-nav-config="restart"]').disabled).toBe(false);
+    topicStore.put(feedbackTopic, { state: "FOLLOWING" }, 0n);
+    expect(buttonOf(container, '[data-nav-config="restart"]').disabled).toBe(true);
+    clock.nowMs += 6000;
+    await vi.waitFor(() => { expect(buttonOf(container, '[data-nav-config="restart"]').disabled).toBe(false); }, { timeout: 3000 });
+    dispose();
+  });
+
+  test("押せない間にクリックしても、確認の画面も送信も出ない（feedback が確認の画面の前に新しくなったとき）", async () => {
+    const { container, gate, topicStore, calls, dispose } = setUp();
+    await vi.waitFor(() => { expect(element(container, '[data-nav-config="v_max-file"]').textContent).toContain("0.30"); });
+    gate.enable();
+    topicStore.put(feedbackTopic, { state: "FOLLOWING" }, 0n);
+    buttonOf(container, '[data-nav-config="restart"]').click();
+    expect(dialogText()).toBe("");
+    expect(calls.some((call) => call.url === "/api/services/nav/restart")).toBe(false);
+    dispose();
+  });
+
+  test("確認の画面を開いている間に mission が走り始めたら、送らない", async () => {
+    const { container, gate, topicStore, calls, dispose } = setUp();
+    await vi.waitFor(() => { expect(element(container, '[data-nav-config="v_max-file"]').textContent).toContain("0.30"); });
+    gate.enable();
+    buttonOf(container, '[data-nav-config="restart"]').click();
+    topicStore.put(feedbackTopic, { state: "FOLLOWING" }, 0n);
+    clickConfirm();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(calls.some((call) => call.url === "/api/services/nav/restart")).toBe(false);
+    dispose();
+  });
+});
+
 describe("nav を起動し直して反映", () => {
   test("ロボットが止まること・走行中は断られること・safety_gate を先に deactivate することを書いた確認の画面を出し、取り消せば送らない", async () => {
     const { container, gate, calls, dispose } = setUp();
@@ -206,7 +261,7 @@ describe("nav を起動し直して反映", () => {
     buttonOf(container, '[data-nav-config="restart"]').click();
     expect(dialogText()).toContain("nav を起動し直すと、ロボットは止まります");
     expect(dialogText()).toContain("実行中の mission は切れます");
-    expect(dialogText()).toContain("FOLLOWING / PLANNING");
+    expect(dialogText()).toContain("走行中・計画中・一時停止中");
     expect(dialogText()).toContain("safety_gate を deactivate");
     clickCancel();
     await Promise.resolve();

@@ -5,6 +5,7 @@ import { teleopSpeedParameterNames as names } from "../../src/config.ts";
 import { FoxgloveClient } from "../../src/connection/foxgloveClient.ts";
 import { WriteGate } from "../../src/control/writeGate.ts";
 import type { PanelContext } from "../../src/layout/panelContext.ts";
+import { TopicStore } from "../../src/store/topicStore.ts";
 import { mountPanel } from "../../src/panels/parameters/index.ts";
 import { FakeFoxgloveServer, type FakeParameterModel } from "../support/fakeFoxgloveServer.ts";
 
@@ -86,7 +87,7 @@ async function mountWithRobot(model = robotParameters({ linear: 1.2, angular: 3 
   await waitUntil(() => client?.state === "connected", "接続");
   sendServerInfo();
   await waitUntil(() => client?.hasCapability("parameters") === true, "serverInfo");
-  const context = { connections: { writing: client }, writeGate } as unknown as PanelContext;
+  const context = { connections: { writing: client }, writeGate, topicStore: new TopicStore() } as unknown as PanelContext;
   disposePanel = mountPanel(container, context);
 }
 
@@ -304,7 +305,7 @@ describe("画面の試験", () => {
   });
 
   test("V6: 書き込み用の接続が無いとき、使えない理由だけが出る", () => {
-    const context = { connections: { writing: null }, writeGate } as unknown as PanelContext;
+    const context = { connections: { writing: null }, writeGate, topicStore: new TopicStore() } as unknown as PanelContext;
     disposePanel = mountPanel(container, context);
     writeGate.enable();
     expect(container.textContent).toContain("閲覧先を変えているので、書き込み用の接続がありません。この画面は使えません");

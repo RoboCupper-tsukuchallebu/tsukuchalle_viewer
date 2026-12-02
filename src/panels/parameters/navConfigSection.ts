@@ -6,6 +6,7 @@ import {
   navConfigInputText,
   navConfigSaveBlockedReason,
   navConfigWarnings,
+  missionRestartBlockedReason,
   navRestartBlockedReason,
   restartConfirmationWarnings,
   savableItems,
@@ -13,10 +14,15 @@ import {
   type NavConfigSnapshot,
 } from "../../control/navConfig.ts";
 import { readNavConfig, readNavLifecycle, restartNav, saveNavConfig } from "../../control/navConfigClient.ts";
-import { navLifecyclePollIntervalMs, navLifecycleTimeoutMs } from "../../config.ts";
+import { navLifecyclePollIntervalMs, navLifecycleTimeoutMs, staleThresholdMs } from "../../config.ts";
+import { actionRoot } from "../../control/missionClient.ts";
+import { missionFeedback } from "../../control/missionResultText.ts";
 import { constraintText, tuningNodeLabels, tuningNodes, type TuningItem } from "../../control/lightnavTuning.ts";
 import { createElement } from "../../layout/dom.ts";
 import type { PanelContext } from "../../layout/panelContext.ts";
+
+/** feedback の古さで押せるかが変わるので、受信がなくても描き直す間隔。 */
+const missionAgingRenderIntervalMs = 1000;
 
 type ItemView = { readonly item: TuningItem; readonly fileValue: HTMLElement; readonly input: HTMLInputElement; readonly error: HTMLElement };
 
@@ -119,8 +125,15 @@ export function mountNavConfigSection(container: HTMLElement, context: PanelCont
     return navConfigSaveBlockedReason({ isWriteEnabled: context.writeGate.isEnabled, hasWritingConnection, isBusy, snapshot, request });
   }
 
+  /** mission の feedback の状態が新しくて、走行中・計画中・一時停止中なら、その理由（service-manager も goal の状態を見て断る）。 */
+  function missionReason(): string | null {
+    const topic = `${actionRoot}/feedback`;
+    const entry = context.topicStore.get(topic);
+    return missionRestartBlockedReason(entry === undefined ? undefined : missionFeedback(entry.value)["state"], context.topicStore.ageMs(topic), staleThresholdMs.status);
+  }
+
   function restartBlockedReason(): string | null {
-    return navRestartBlockedReason({ isWriteEnabled: context.writeGate.isEnabled, hasWritingConnection, isBusy });
+    return navRestartBlockedReason({ isWriteEnabled: context.writeGate.isEnabled, hasWritingConnection, isBusy, missionReason: missionReason() });
   }
 
   function render(): void {
@@ -273,6 +286,9 @@ export function mountNavConfigSection(container: HTMLElement, context: PanelCont
 
   container.append(section);
   const unsubscribeWriteGate = context.writeGate.subscribe(render);
+  const unsubscribeFeedback = context.topicStore.subscribe(`${actionRoot}/feedback`, render);
+  // feedback が出なくなったら（mission が終わったら）、古さで押せるようになる。受信がなくても描き直す。
+  const agingTimer = window.setInterval(render, missionAgingRenderIntervalMs);
   if (!hasWritingConnection) {
     showResult(["閲覧先を変えているので、この画面は使えません"], true);
   }
@@ -281,6 +297,8 @@ export function mountNavConfigSection(container: HTMLElement, context: PanelCont
 
   return () => {
     isDisposed = true;
+    window.clearInterval(agingTimer);
+    unsubscribeFeedback();
     unsubscribeWriteGate();
     section.remove();
   };

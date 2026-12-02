@@ -7,6 +7,7 @@ import {
   navConfigChangeLine,
   navConfigFileValueText,
   navConfigSaveBlockedReason,
+  missionRestartBlockedReason,
   navConfigWarnings,
   navRestartBlockedReason,
   parseNavConfigSaveResult,
@@ -170,7 +171,7 @@ describe("確認の画面の注意", () => {
   test("nav の起動し直しの確認には、ロボットが止まること・走行中は断られること・safety_gate を先に deactivate すること・active の確認を書く", () => {
     const text = restartConfirmationWarnings.join("\n");
     expect(text).toContain("ロボットは止まります");
-    expect(text).toContain("FOLLOWING / PLANNING");
+    expect(text).toContain("走行中・計画中・一時停止中");
     expect(text).toContain("safety_gate を deactivate");
     expect(text).toContain("すべて active");
   });
@@ -194,6 +195,21 @@ describe("押せない理由", () => {
     ["入力に問題", { request: { inputErrors: new Map([["x", "y"]]), changes: [] } }, "入力に問題"],
   ])("%s", (_label, override, expected) => {
     expect(navConfigSaveBlockedReason({ ...ready, ...override })).toContain(expected);
+  });
+
+  test("mission の feedback が新しくて、走行中・計画中・一時停止中なら、起動し直しを押せない（IDLE・古い値・未受信は押せる）", () => {
+    const threshold = 5000;
+    expect(missionRestartBlockedReason("FOLLOWING", 100, threshold)).toContain("走行中です（FOLLOWING）");
+    expect(missionRestartBlockedReason("PLANNING", 100, threshold)).toContain("走行中です（PLANNING）");
+    expect(missionRestartBlockedReason("PAUSED", 100, threshold)).toContain("一時停止中");
+    expect(missionRestartBlockedReason("PAUSED", threshold, threshold)).toContain("一時停止中"); // ちょうどの値はまだ新しい
+    expect(missionRestartBlockedReason("FOLLOWING", threshold + 1, threshold)).toBeNull(); // 出なくなった = 終わった mission の最後の値
+    expect(missionRestartBlockedReason("IDLE", 100, threshold)).toBeNull();
+    expect(missionRestartBlockedReason(undefined, undefined, threshold)).toBeNull();
+    expect(missionRestartBlockedReason(5, 100, threshold)).toBeNull();
+    const ready = { isWriteEnabled: true, hasWritingConnection: true, isBusy: false };
+    expect(navRestartBlockedReason({ ...ready, missionReason: missionRestartBlockedReason("FOLLOWING", 100, threshold) })).toContain("走行中です");
+    expect(navRestartBlockedReason({ ...ready, missionReason: null })).toBeNull();
   });
 
   test("nav の起動し直しも、スイッチ・閲覧先・操作の最中で押せない", () => {

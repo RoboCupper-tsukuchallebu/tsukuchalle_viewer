@@ -30,11 +30,41 @@ MAXIMUM_BACKUP_NAME_ATTEMPTS = 100
 # Backups of robot.local.yaml (robot.local.yaml.bak-<UTC time>-viewer) are kept up to this number, the newest ones.
 MAXIMUM_BACKUP_COUNT = 20
 BACKUP_NAME_PATTERN = re.compile(r"^robot\.local\.yaml\.bak-\d{8}T\d{6}Z(-\d+)?-viewer$")
-# Restarting nav stops the robot. It is refused while a mission follows a path: the feedback of the mission action carries the state.
-MISSION_FEEDBACK_TOPIC = "/lightnav/mission/follow_waypoints/_action/feedback"
-MISSION_RUNNING_STATES = ("FOLLOWING", "PLANNING")
-MISSION_FEEDBACK_WAIT_SECONDS = 3
-MISSION_STATE_PATTERN = re.compile(r"\b(IDLE|PLANNING|FOLLOWING|PAUSED)\b")
+# Restarting nav stops the robot, so it is refused while the mission has a goal that is not finished (executing, which includes paused,
+# accepted or canceling). The goal status topic of the mission action is read with rclpy inside the nav container. Its publisher is
+# transient local, so a late subscriber gets the last status at once, but a mission that never ran a goal has published nothing:
+# "the publisher is there and nothing came within the grace time" therefore means no goal. A publisher that cannot be found (the mission node
+# is down or not discovered within the wait), a failing command and an output that is not exactly IDLE all refuse the restart.
+MISSION_STATUS_TOPIC = "/lightnav/mission/follow_waypoints/_action/status"
+MISSION_PUBLISHER_WAIT_SECONDS = 8
+MISSION_STATUS_GRACE_SECONDS = 3
+MISSION_PROBE_START_MARGIN_SECONDS = 20
+MISSION_PUBLISHER_NOT_FOUND_EXIT_CODE = 3
+# action_msgs/GoalStatus: 1 ACCEPTED, 2 EXECUTING, 3 CANCELING are not finished. 4 SUCCEEDED, 5 CANCELED, 6 ABORTED are.
+MISSION_UNFINISHED_STATUSES = (1, 2, 3)
+MISSION_PROBE_SCRIPT = """\
+import sys, time
+import rclpy
+from action_msgs.msg import GoalStatusArray
+from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
+TOPIC = "%(topic)s"
+rclpy.init()
+node = rclpy.create_node("viewer_mission_probe")
+received = []
+qos = QoSProfile(depth=1, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL, reliability=QoSReliabilityPolicy.RELIABLE)
+node.create_subscription(GoalStatusArray, TOPIC, received.append, qos)
+deadline = time.monotonic() + %(publisher_wait)s
+while node.count_publishers(TOPIC) == 0:
+    if time.monotonic() > deadline:
+        sys.exit(%(not_found_code)s)
+    rclpy.spin_once(node, timeout_sec=0.2)
+grace_end = time.monotonic() + %(grace)s
+while not received and time.monotonic() < grace_end:
+    rclpy.spin_once(node, timeout_sec=0.2)
+statuses = [entry.status for entry in received[-1].status_list] if received else []
+unfinished = [status for status in statuses if status in %(unfinished)s]
+print("ACTIVE " + " ".join(str(status) for status in unfinished) if unfinished else "IDLE")
+"""
 SAFETY_GATE_NODE_NAME = "safety_gate_node"
 # The lifecycle nodes robot.launch.py drives to active (the safety gate is one of them unless LIGHTNAV_SAFETY_GATE is false).
 NAV_LIFECYCLE_NODES = ("obstacle_monitor", "pose_adapter_node", "planner_node", "lightnav_mission", "controller_node", SAFETY_GATE_NODE_NAME)
@@ -274,8 +304,9 @@ def load_config(path):
     return data
 
 
-def run(arguments, *, environment=None, timeout=75):
-    return subprocess.run(arguments, env=environment, timeout=timeout, check=True, capture_output=True, text=True)
+def run(arguments, *, environment=None, timeout=75, input_text=None):
+    extra = {} if input_text is None else {"input": input_text}
+    return subprocess.run(arguments, env=environment, timeout=timeout, check=True, capture_output=True, text=True, **extra)
 
 
 class Manager:
@@ -554,26 +585,37 @@ class Manager:
             file.flush()
             os.fsync(file.fileno())
 
-    def exec_in_nav(self, command, timeout):
+    def exec_in_nav(self, command, timeout, input_text=None):
         """Run a bash command inside the nav container (`docker compose exec` skips the ENTRYPOINT, so `bash -lc` loads the ROS setup)."""
         item = self.config[NAV_ID]
-        return run(self.compose(item) + ["exec", "-T", item["service"], "bash", "-lc", command], environment=self.environment(), timeout=timeout)
+        return run(self.compose(item) + ["exec", "-T", item["service"], "bash", "-lc", command], environment=self.environment(), timeout=timeout, input_text=input_text)
+
+    @staticmethod
+    def mission_probe_script(publisher_wait=MISSION_PUBLISHER_WAIT_SECONDS, grace=MISSION_STATUS_GRACE_SECONDS):
+        return MISSION_PROBE_SCRIPT % {
+            "topic": MISSION_STATUS_TOPIC, "publisher_wait": publisher_wait, "grace": grace,
+            "not_found_code": MISSION_PUBLISHER_NOT_FOUND_EXIT_CODE, "unfinished": MISSION_UNFINISHED_STATUSES,
+        }
 
     def require_no_mission_running(self):
-        """Refuse while the mission reports FOLLOWING or PLANNING. No feedback within a few seconds means no goal is running."""
-        command = f"timeout {MISSION_FEEDBACK_WAIT_SECONDS} ros2 topic echo --once --field feedback.state {MISSION_FEEDBACK_TOPIC}"
+        """Pass only when the mission has no unfinished goal. Anything that cannot be checked refuses (409): nav is not restarted."""
+        cannot_check = ConflictError("could not check whether a mission is running: nav was not restarted")
         try:
-            completed = self.exec_in_nav(command, MISSION_FEEDBACK_WAIT_SECONDS + 20)
+            completed = self.exec_in_nav(
+                "python3 -", MISSION_PUBLISHER_WAIT_SECONDS + MISSION_STATUS_GRACE_SECONDS + MISSION_PROBE_START_MARGIN_SECONDS,
+                input_text=self.mission_probe_script(),
+            )
         except subprocess.CalledProcessError as error:
-            if error.returncode == RESPONSE_TIMED_OUT_EXIT_CODE:
-                return
             logging.error("mission state check exited with %s: %s", error.returncode, error.stderr)
-            raise ConflictError("could not check whether a mission is running: nav was not restarted") from None
+            raise cannot_check from None
         except (subprocess.TimeoutExpired, OSError):
-            raise ConflictError("could not check whether a mission is running: nav was not restarted") from None
-        match = MISSION_STATE_PATTERN.search(completed.stdout)
-        if match is not None and match.group(1) in MISSION_RUNNING_STATES:
-            raise ConflictError(f"a mission is running ({match.group(1)}): stop it first, nav was not restarted")
+            raise cannot_check from None
+        lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+        if lines == ["IDLE"]:
+            return
+        if len(lines) == 1 and lines[0].startswith("ACTIVE "):
+            raise ConflictError("a mission goal is not finished (executing, paused or canceling): stop it first, nav was not restarted")
+        raise cannot_check
 
     def restart_nav(self):
         """Restart nav so that it reads the config files again: only while nav runs and no mission follows a path; safety_gate is deactivated first.

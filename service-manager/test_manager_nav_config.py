@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import stat
@@ -284,45 +286,48 @@ class RestartTests(NavConfigServerTestCase):
 
     @patch.object(manager_module, "run")
     def test_restart_checks_the_mission_deactivates_safety_gate_then_restarts_in_this_order(self, run):
-        run.side_effect = subprocess.CalledProcessError(manager_module.RESPONSE_TIMED_OUT_EXIT_CODE, "x"), self.completed(), self.completed()
+        run.side_effect = self.completed("IDLE\n"), self.completed(), self.completed()
         with patch.object(self.manager, "status", return_value={"running": True}):
             self.assertEqual(self.post("/services/nav/restart")[0], 200)
-        commands = [call.args[0] for call in run.call_args_list]
-        self.assertIn("ros2 topic echo --once --field feedback.state /lightnav/mission/follow_waypoints/_action/feedback", commands[0][-1])
-        self.assertEqual(commands[1][-1], "ros2 lifecycle set /safety_gate_node deactivate")
-        self.assertEqual(commands[2][-2:], ["restart", "nav"])
+        calls = run.call_args_list
+        self.assertEqual(calls[0].args[0][-1], "python3 -")
+        self.assertIn("/lightnav/mission/follow_waypoints/_action/status", calls[0].kwargs["input_text"])
+        self.assertEqual(calls[1].args[0][-1], "ros2 lifecycle set /safety_gate_node deactivate")
+        self.assertEqual(calls[2].args[0][-2:], ["restart", "nav"])
 
     @patch.object(manager_module, "run")
-    def test_a_running_mission_refuses_the_restart_with_409_and_nothing_else_runs(self, run):
-        for state in ("FOLLOWING", "PLANNING"):
+    def test_an_unfinished_goal_refuses_the_restart_with_409_and_nothing_else_runs(self, run):
+        run.side_effect = [self.completed("ACTIVE 2\n")]
+        with patch.object(self.manager, "status", return_value={"running": True}):
+            status, payload = self.post("/services/nav/restart")
+        self.assertEqual(status, 409)
+        self.assertIn("not finished", payload["error"])
+        self.assertEqual(run.call_count, 1)
+
+    @patch.object(manager_module, "run")
+    def test_whatever_cannot_be_checked_refuses_the_restart(self, run):
+        """A time-out, a missing publisher (exit code 3), a failing command and an unexpected output are all 'cannot check', never 'idle'."""
+        cannot_check = {
+            "publisher not found": subprocess.CalledProcessError(manager_module.MISSION_PUBLISHER_NOT_FOUND_EXIT_CODE, "x"),
+            "command failed": subprocess.CalledProcessError(1, "x"),
+            "outer time-out": subprocess.TimeoutExpired("x", 1),
+            "no output": self.completed(""),
+            "garbage": self.completed("Traceback..."),
+            "idle with noise": self.completed("warning\nIDLE\n"),
+            "two lines": self.completed("IDLE\nIDLE\n"),
+        }
+        for label, outcome in cannot_check.items():
             run.reset_mock()
-            run.side_effect = [self.completed(stdout=f"{state}\n---\n")]
-            with patch.object(self.manager, "status", return_value={"running": True}), self.subTest(state):
+            run.side_effect = [outcome]
+            with patch.object(self.manager, "status", return_value={"running": True}), self.subTest(label):
                 status, payload = self.post("/services/nav/restart")
             self.assertEqual(status, 409)
-            self.assertIn(state, payload["error"])
-            self.assertEqual(run.call_count, 1)
-
-    @patch.object(manager_module, "run")
-    def test_an_idle_or_paused_mission_does_not_refuse(self, run):
-        for state in ("IDLE", "PAUSED"):
-            run.reset_mock()
-            run.side_effect = [self.completed(stdout=f"{state}\n---\n"), self.completed(), self.completed()]
-            with patch.object(self.manager, "status", return_value={"running": True}), self.subTest(state):
-                self.assertEqual(self.post("/services/nav/restart")[0], 200)
-
-    @patch.object(manager_module, "run")
-    def test_when_the_mission_state_cannot_be_checked_the_restart_is_refused(self, run):
-        for error in (subprocess.CalledProcessError(1, "x"), subprocess.TimeoutExpired("x", 1)):
-            run.reset_mock()
-            run.side_effect = error
-            with patch.object(self.manager, "status", return_value={"running": True}):
-                self.assertEqual(self.post("/services/nav/restart")[0], 409)
-            self.assertEqual(run.call_count, 1)
+            self.assertIn("could not check", payload["error"])
+            self.assertEqual(run.call_count, 1)  # safety_gate is not deactivated and nav is not restarted
 
     @patch.object(manager_module, "run")
     def test_when_safety_gate_cannot_be_deactivated_nav_is_not_restarted(self, run):
-        run.side_effect = [subprocess.CalledProcessError(manager_module.RESPONSE_TIMED_OUT_EXIT_CODE, "x"), subprocess.CalledProcessError(1, "x")]
+        run.side_effect = [self.completed("IDLE\n"), subprocess.CalledProcessError(1, "x")]
         with patch.object(self.manager, "status", return_value={"running": True}):
             status, payload = self.post("/services/nav/restart")
         self.assertEqual(status, 409)
@@ -363,6 +368,73 @@ class RestartTests(NavConfigServerTestCase):
             self.assertFalse(manager_module.ACTION_LOCK.acquire(blocking=False))
             release.set()
             thread.join()
+
+
+class MissionProbeScriptTests(unittest.TestCase):
+    """Run the script that goes into the nav container against a fake rclpy (the real one needs the robot's ROS)."""
+
+    class FakeNode:
+        def __init__(self, scenario):
+            self.scenario = scenario
+            self.callback = None
+
+        def create_subscription(self, message_type, topic, callback, qos):
+            self.callback = callback
+            self.qos = qos
+
+        def count_publishers(self, topic):
+            return self.scenario["publishers"]
+
+    def run_script(self, scenario):
+        import types
+        node = self.FakeNode(scenario)
+        rclpy = types.ModuleType("rclpy")
+        rclpy.init = lambda: None
+        rclpy.create_node = lambda name: node
+        def spin_once(fake_node, timeout_sec):
+            import time
+            time.sleep(timeout_sec / 10)
+            if scenario.get("statuses") is not None and node.callback is not None and scenario.get("delivered") is not True:
+                scenario["delivered"] = True
+                node.callback(types.SimpleNamespace(status_list=[types.SimpleNamespace(status=value) for value in scenario["statuses"]]))
+        rclpy.spin_once = spin_once
+        qos = types.ModuleType("rclpy.qos")
+        qos.QoSProfile = lambda **kwargs: kwargs
+        qos.QoSDurabilityPolicy = types.SimpleNamespace(TRANSIENT_LOCAL="transient_local")
+        qos.QoSReliabilityPolicy = types.SimpleNamespace(RELIABLE="reliable")
+        messages = types.ModuleType("action_msgs.msg")
+        messages.GoalStatusArray = object
+        package = types.ModuleType("action_msgs")
+        modules = {"rclpy": rclpy, "rclpy.qos": qos, "action_msgs": package, "action_msgs.msg": messages}
+        output = io.StringIO()
+        exit_code = 0
+        with patch.dict(sys.modules, modules), contextlib.redirect_stdout(output):
+            try:
+                exec(compile(manager_module.Manager.mission_probe_script(publisher_wait=0.3, grace=0.3), "probe", "exec"), {"__name__": "probe"})
+            except SystemExit as error:
+                exit_code = error.code
+        return exit_code, output.getvalue().strip(), node
+
+    def test_the_script_is_valid_python_and_names_the_status_topic_with_a_transient_local_subscription(self):
+        exit_code, _, node = self.run_script({"publishers": 1, "statuses": []})
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(node.qos, {"depth": 1, "durability": "transient_local", "reliability": "reliable"})
+
+    def test_an_executing_accepted_or_canceling_goal_is_active(self):
+        for status in (1, 2, 3):
+            with self.subTest(status):
+                self.assertEqual(self.run_script({"publishers": 1, "statuses": [4, status]})[:2], (0, f"ACTIVE {status}"))
+
+    def test_finished_goals_and_an_empty_list_are_idle(self):
+        for statuses in ([], [4], [5], [6], [4, 5, 6]):
+            with self.subTest(statuses):
+                self.assertEqual(self.run_script({"publishers": 1, "statuses": statuses})[:2], (0, "IDLE"))
+
+    def test_a_publisher_without_any_message_is_a_mission_that_never_ran_a_goal(self):
+        self.assertEqual(self.run_script({"publishers": 1, "statuses": None})[:2], (0, "IDLE"))
+
+    def test_without_a_publisher_the_script_exits_with_the_not_found_code_and_prints_nothing(self):
+        self.assertEqual(self.run_script({"publishers": 0, "statuses": None})[:2], (manager_module.MISSION_PUBLISHER_NOT_FOUND_EXIT_CODE, ""))
 
 
 class LifecycleTests(NavConfigServerTestCase):
