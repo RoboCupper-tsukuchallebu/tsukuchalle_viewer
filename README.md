@@ -212,25 +212,38 @@ lightnav_sim と書き込み用 bridge を起動し、点群を購読したま�
 
 ### 走行の設定を設定ファイルに保存（パラメータのタブ）
 
-実行時の変更は nav を起動し直すと消え、「大きくする方向だけ」の値は実行時には小さくできません。この区画は、ロボット PC の lightnav の設定ファイル（`~/lightnav/config/robot.yaml`、コンテナの `/config/robot.yaml`）そのものを、service-manager 経由で書き換えます（Issue #27）。
+実行時の変更は nav を起動し直すと消え、「大きくする方向だけ」の値は実行時には小さくできません。この区画は、ロボット PC の lightnav の設定の置き場（`~/lightnav/config/`、コンテナの `/config/`）に、**`robot.local.yaml` を書いて**、設定を残します（Issue #27）。**`robot.yaml` は書き換えません**（リポジトリの `docker/config/robot.yaml` が持ち主で、lightweight-nav-stack の `scripts/deploy.sh` は、ロボットの `robot.yaml` がリポジトリと違うと止まるためです）。
 
 1. 上部バーの「書き込み」のスイッチを有効にします（既定は無効。ページを開き直すと無効に戻ります）。
-2. 開くとファイルを読み、項目ごとに「設定ファイルの値」を出します。書かれていない項目は空欄で、「ノードの既定値で動きます」と出ます。入力欄に値を入れて「設定ファイルに保存」を押します。
-3. 確認の画面に「変更前（ファイルの値）→ 変更後」の一覧と注意が出ます。安全に関わる値（実行時には小さくできない値）を小さくするときは、その旨が出ます。「保存する」で送ります。Enter キーでは送りません。
-4. 書く前に、元のファイルを `robot.yaml.bak-<UTC 日時>-viewer`（同じ秒に 2 回保存したときは `-2` を付けます）として同じ場所に写します。画面は、写しの名前と、書いた差分（unified diff）を出します。
-5. 保存しても、動いているロボットにはまだ反映されません。「nav を起動し直して反映」を押すと、確認の画面（**ロボットが止まる・実行中の mission が切れる**と書いてあります）を経て `docker compose restart nav` を行います。nav が止まっているときは 409 で断ります（先に「サービス」のタブで起動してください）。
+2. 開くと `robot.yaml` と `robot.local.yaml` を読み、項目ごとに「設定ファイルの値」（`robot.local.yaml` が `robot.yaml` に重なった、効いている値）と、どちらのファイルから来た値か（`robot.yaml` / `robot.local.yaml で上書き`）を出します。どちらにも無い項目は空欄で、「ノードの既定値で動きます」と出ます。入力欄に値を入れて「robot.local.yaml に保存」を押します。
+3. 確認の画面に「変更前（今効いている値）→ 変更後」の一覧と注意が出ます。安全に関わる値（実行時には小さくできない値）を小さくする・0 にするときは、その旨が出ます。「保存する」で送ります。Enter キーでは送りません。
+4. `robot.local.yaml` が既にあれば、書く前に `robot.local.yaml.bak-<UTC 日時>-viewer`（同じ秒に 2 回保存したときは `-2` を付けます）として写します。写しは新しい 20 個を残し、古いものを消します。無ければ新しく作ります（写すものはありません）。画面は、写しの名前（または「新しく作った」）と、書いた差分（unified diff）を出します。
+5. 保存しても、動いているロボットにはまだ反映されません。「nav を起動し直して反映」を押すと、確認の画面（**ロボットが止まる・実行中の mission が切れる**と書いてあります）を経て、service-manager が次を順に行います。
+   1. nav コンテナの中で、mission の action のフィードバック（`/lightnav/mission/follow_waypoints/_action/feedback` の `state`）を 3 秒だけ読みます。`FOLLOWING` か `PLANNING` なら **409 で断ります**（先に mission を止めてください）。フィードバックが来なければ走行中ではないとみなします。確かめられないとき（コンテナの中のコマンドの失敗・時間切れ）も、安全側に断ります。
+   2. `ros2 lifecycle set /safety_gate_node deactivate`（`/cmd_vel` を止める手順）。失敗したら、起動し直さずに 409 を返します。
+   3. `docker compose restart nav`。
+   4. 画面が `GET /services/nav/lifecycle` を 3 秒ごとに読み、nav の 6 つのノード（obstacle_monitor、pose_adapter_node、planner_node、lightnav_mission、controller_node、safety_gate_node）がすべて `active` になったかを確かめます。compose の終了コードだけでは成功と言いません。90 秒たっても `active` でないノードがあれば、そのノードと状態を出し、「設定値がノードに拒まれた可能性があります」と知らせます。
+   nav が止まっているときは 409 で断ります（先に「サービス」のタブで起動してください）。
+
+**lightnav 側に必要な契約**（別 PR で lightweight-nav-stack に入れる）
+
+- ファイル名と場所: nav のコンテナの `/config/robot.local.yaml`（ロボット PC の `~/lightnav/config/robot.local.yaml`）。無くてもよい（無ければ重ねない）。
+- 形: `robot.yaml` と同じ「ノード名 → `ros__parameters` → 名前: 値」。viewer が書くのは、`service-manager/nav_config_items.json` の許可リストのノード（`obstacle_monitor`、`controller_node`、`lightnav_mission`）と名前だけ。
+- 読み方: `robot.yaml` のあとに重ねて読み、同じ名前は `robot.local.yaml` の値が勝つ（`robot.launch.py` の各ノードで `parameters=[robot_config, robot.local.yaml]` の順）。小数は必ず小数点付きで書かれます（`1` ではなく `1.00`。ノードの double のパラメータは型違いを拒むため）。整数は `arc_candidate_count` だけで、小数点なしです。
+- この対応が入っていない lightnav では、保存した値は効きません（確認の画面に書いています）。`docker-compose` の `nav` に `robot.local.yaml` のマウント（`./config/robot.local.yaml:/config/robot.local.yaml:ro`。ファイルが無いと docker がディレクトリを作るので、config ディレクトリごとのマウントが安全です）も要ります。
 
 保存できる項目は、実行時に変えられる項目（上の表の「表示だけ」を除く）と同じです。許可リストは `service-manager/nav_config_items.json`（名前・型・範囲・小数の桁数）で、画面の項目の表（`src/control/lightnavTuning.ts`）とずれていないことを `test/navConfig.test.ts` が確かめます。safety_gate の `v_max_ceiling` `w_max_ceiling`、`local_plan_enabled`、`memory_max_range_m` などは書けません。
 
-- **service-manager が守ること。** ブラウザは、ノード名・名前・値だけを送ります（パスは送れません）。書くファイルは `LIGHTNAV_DIR/config/robot.yaml` に固定で、シンボリックリンクは断ります。型・範囲を検査し（小数は小数点付きで書きます。`1` と書くとノードが整数として読んで型が合いません）、小数の桁数を超える値は断ります。
-- **順序の制約も保存の前に調べます。** ファイルの値はノードの実行時の検査を通らず、起動時の値になります。`stop_zone` が `slow_zone` より大きい、`v_max` が `v_slow` より小さい、のように、ノードが configure を拒む組になる保存は 400 で断ります（ファイルに無い値は、ノードのコードの既定値（`stop_zone_x_m` 1.0、`stop_zone_y_half_m` 0.4、`slow_zone_x_m` 2.5、`slow_zone_y_half_m` 0.6、`v_min` 0.1、`v_slow` 0.25）で比べます）。
-- **書き方は行単位の置き換え・追記です。** YAML を読み込んで書き出さないので、コメント・空行・キーの順序は変わりません。値の後ろの行末コメントも残ります。キーが無ければノードの `ros__parameters` の最後に足し、ノードの節が無ければファイルの最後に足します。タブの字下げ、`{}` の書き方、アンカー、同じキーの重複、数でない値、`---` は、推測せずに 409 で断ります。ruamel.yaml などの新しい依存は入れていません。
-- **同じ inode のまま書き換えます。** nav のコンテナは `robot.yaml` を 1 ファイルでマウントしていて、置き換えると inode がずれます。持ち主も保たれます（バックアップも同じ持ち主・権限にします）。書いたあとに読み直し、書いたとおりでなければ、元の内容に戻して 502 を返します。
-- **競合を検出します。** 読み取りの応答の `sha256` を保存の要求に添えます。読んだあとにファイルが変わっていれば 409 で断ります（手で編集した直後など）。保存は、ほかのサービス操作と同じ操作のロックの中で行います。
-- **バックアップは消しません。** `robot.yaml.bak-*-viewer` は残り続けます（整理は手で）。
-- **service-manager の compose.yaml は、`LIGHTNAV_DIR/config` だけを書き込み可でマウントします**（元のファイルの写しを作るため。ほかは今までどおり読み取り専用）。ロボット PC の service-manager のイメージを作り直して（`nav_config.py` と `nav_config_items.json` が入ります）、`docker compose up -d` し直してください。古い service-manager では、読み取りが 404 になり、この区画は「設定ファイルを読めていません」と出て使えません。マウントが読み取り専用のままなら、保存は 409（読み取り専用）で断ります。
-- **⚠ lightweight-nav-stack の `scripts/deploy.sh` は、ロボット上の `config/robot.yaml` がリポジトリの `docker/config/robot.yaml` と違うと、差分を出して止まります**（現地の変更を PR に戻すため）。画面から保存すると、次の deploy は必ず止まります。ずっと使う値は、同じ値をリポジトリの `docker/config/robot.yaml` に PR で入れてから deploy してください。
-- 対象は nav が読む `robot.yaml` だけです。localization も同じ `robot.yaml` を読みますが、localization の反映（起動し直し）はこの区画にはありません（「サービス」のタブで停止・起動します）。`localization_indoor.yaml` などは書きません。
+- **下限は付けていません（ユーザー決定 2026-12-02「別に上限とかいらないです」）。** `stop_zone_x_m` や `inflation_radius_m` などの「大きくする方向だけ」の値は、設定ファイルでは 0 にもできます（ノードの検証も 0 以上しか見ません）。0 にすると、その判定の余裕（範囲）がなくなります。確認の画面に、小さくする・0 にする旨の注意を出します。
+- **service-manager が守ること。** ブラウザは、ノード名・名前・値と、読んだファイルの `sha256` だけを送ります（パスは送れません）。書くファイルは `LIGHTNAV_DIR/config/robot.local.yaml` に固定で、シンボリックリンクは断ります。型・範囲・小数の桁数を検査します（小数は小数点付きで書きます）。
+- **順序の制約も保存の前に調べます。** ファイルの値はノードの実行時の検査を通らず、起動時の値になります。`stop_zone` が `slow_zone` より大きい、`v_max` が `v_slow` より小さい、のように、ノードが configure を拒む組になる保存は 400 で断ります（`robot.yaml` と `robot.local.yaml` を重ねた値で比べ、どちらにも無い値は、ノードのコードの既定値（`stop_zone_x_m` 1.0、`stop_zone_y_half_m` 0.4、`slow_zone_x_m` 2.5、`slow_zone_y_half_m` 0.6、`v_min` 0.1、`v_slow` 0.25）で比べます）。ゾーンの上限（前方 5 m、横 3 m）は、grid が既定の大きさ（8 m）の前提です。
+- **`robot.local.yaml` は viewer が持ち主なので、viewer が書く形だけを読みます。** `ノード名:` / `  ros__parameters:` / `    名前: 数` の形（字下げは 0・2・4 の空白、行末のコメントと、コメント・空行は可）。引用符付きのキー、`? ` のキー、`/**` や `/ノード名` の節、タブ、同じノード・同じキーの重複、許可リストに無いノード・キー、数でない値、`---` は、読む時点で 409 にします（手で書き足すときは、この形を守ってください）。コメントと空行は保存で変わりません。`robot.yaml` は読むだけで、書き方の制限は項目ごとです（読めない項目だけが「数ではない書き方です」と出て変えられません）。
+- **同じ inode のまま書き換えます。** nav のコンテナは `robot.local.yaml` を 1 ファイルでマウントする想定で、置き換えると inode がずれます。新しく作る `robot.local.yaml` と写しは、`robot.yaml` の持ち主・権限にします。書いたあとに読み直し、書いたとおりでなければ、元の内容に戻し（新しく作った場合は消し）て 502 を返します。
+- **競合を検出します。** 読み取りの応答の `sha256`（`robot.yaml` と `robot.local.yaml` の両方から作ります）を保存の要求に添えます。読んだあとにどちらかが変わっていれば 409 で断ります。保存と起動し直しは、ほかのサービス操作と同じ操作のロックの中で行います（起動し直しの成否の確認は、ロックの外の別の読み取りです）。
+- **値が既に効いているときは書きません。** ただし、`robot.yaml` が小数の項目を整数（`v_max: 1`）で書いているときの `1.0` は、型を直すために `robot.local.yaml` に書きます。
+- **元に戻すには（復旧）。** 保存が途中で落ちたときや、保存した値で nav が起動しなくなったときは、ロボット PC の `config/` で次のいずれかを行い、nav を起動し直します。(1) `robot.local.yaml` を削除する（`robot.yaml` だけに戻ります）。(2) 最新の `robot.local.yaml.bak-<日時>-viewer` を `robot.local.yaml` に戻す。画面は使えなくなっていても構いません。
+- **service-manager の compose.yaml は、`LIGHTNAV_DIR/config` だけを書き込み可でマウントします**（`robot.local.yaml` とその写しを作るため。ほかは今までどおり読み取り専用）。ロボット PC の service-manager のイメージを作り直して（`nav_config.py` と `nav_config_items.json` が入ります）、`docker compose up -d` し直してください。古い service-manager では、読み取りが 404 になり、この区画は「設定ファイルを読めていません」と出て使えません。マウントが読み取り専用のままなら、保存は 409（読み取り専用）で断ります。
+- 対象は nav が読む設定だけです。localization も `robot.yaml` を読みますが、localization の反映（起動し直し）はこの区画にはありません。
 - 閲覧先を `?ws=` で変えているときは、別のロボットを見ているので、この区画は使えません。
 
 ### サービス管理
@@ -276,7 +289,7 @@ lightnav_sim と書き込み用 bridge を起動し、点群を購読したま�
 - 保存の状態は service-manager のメモリにだけあります（service-manager を再起動すると消えます）。localization を起動・停止すると消えます。ページを開き直しても、保存中なら進行が出ます。
 - 保存を始められるのは、動いていて、モードが `mapping` と分かる localization だけです（手で起動してモードが不明なものは、409 で断ります）。
 
-nav の API（nginx の `/api/services` の先）: `GET /services/nav/config` は、許可リストの項目がファイルに設定している値（`values`: ノード名 → 名前 → 数、書かれていなければ `null`）、読んだファイルの `sha256`、編集できない書き方の項目（`unreadable`）、書き込めるか（`writable`）を返します。`POST /services/nav/config` は本文 `{"base_sha256": "<GET の sha256>", "changes": [{"node": "...", "name": "...", "value": <数>}]}`（`Content-Type: application/json`、4096 バイトまで。400: 許可リスト・範囲・順序・桁数の違反、409: ファイルが読んだあとに変わった・編集できない書き方・読み取り専用・ファイルが無い）で、`{"ok": true, "backup": "<写しの名前>", "sha256": "<新しいハッシュ>", "diff": "<unified diff>", "changes": [{"node", "name", "before", "after"}]}` を返します。`POST /services/nav/restart`（本文なし）は `docker compose restart nav` を行い、nav が止まっていれば 409 です。
+nav の API（nginx の `/api/services` の先）: `GET /services/nav/config` は、許可リストの項目の、効いている値（`values`: ノード名 → 名前 → 数、どちらのファイルにも無ければ `null`）、値の出どころ（`sources`: `robot.yaml` / `robot.local.yaml` / `null`）、読んだファイルの `sha256`、`robot.yaml` が編集できない書き方の項目（`unreadable`）、書き込めるか（`writable`）を返します。`POST /services/nav/config` は本文 `{"base_sha256": "<GET の sha256>", "changes": [{"node": "...", "name": "...", "value": <数>}]}`（`Content-Type: application/json`、4096 バイトまで。400: 許可リスト・範囲・順序・桁数の違反、409: ファイルが読んだあとに変わった・`robot.local.yaml` が viewer の形でない・読み取り専用・`robot.yaml` が無い）で、`{"ok": true, "backup": "<写しの名前。新しく作ったときは null>", "is_created": <bool>, "sha256": "<新しいハッシュ>", "diff": "<robot.local.yaml の unified diff>", "changes": [{"node", "name", "before", "before_source", "after"}]}` を返します。`POST /services/nav/restart`（本文なし）は、mission が `FOLLOWING` / `PLANNING` のとき・確かめられないとき・nav が止まっているとき・safety_gate を deactivate できないときは 409、そうでなければ safety_gate を deactivate してから `docker compose restart nav` を行い 200 を返します（ノードが active になったかは、この応答では分かりません）。`GET /services/nav/lifecycle` は、nav の 6 つのノードの lifecycle の状態（`nodes`: 名前 → `active` など、読めなければ `null`）と `all_active` を返します。
 
 API（nginx の `/api/services` の先）: `POST /services/localization/start` は本文に `{"mode": "<識別子>", "params": "<識別子>"}`（`Content-Type: application/json`、`mode` と `params` の 2 つだけ）が必須です。`POST /services/localization/stop` の本文は任意で、付けるときは `{"without_loop_closure": true | false}`（`Content-Type: application/json`、この 1 つだけ）です。他のサービスの操作は本文を付けません。`GET /services` の localization には `mode` と `params`（動いていないときは `null`）が付きます。`POST /services/localization/save_map`（本文なし）は、保存をバックグラウンドで始めて 202 を返します（動いていない・`mapping` でない・保存中は 409）。結果は `GET /services` の localization の `save_map`（`state`: `idle` / `running` / `succeeded` / `failed`、`message`、`loop_closures`（`"off"`、本数の文字列、不明は `null`）、`elapsed_seconds`）で読みます。**`mapping` で動いている localization への `POST /services/localization/stop` は、直近の `save_map` が成功していなければ 409 で断ります**（本文の `error` に理由。保存中、保存が済んでいない、直近が失敗、のどれか）。直近の `save_map` が失敗・時間切れのときだけ、`{"without_loop_closure": true}` で止められます（ループ閉じ込みなしの保存になります）。保存を呼ぶ前や保存中は、このフラグがあっても 409 です。`localization` モードやモードが不明な localization、動いていない localization の停止は、これまでどおり本文なしで止まります。`save_map` の `timed_out` は、待つ上限を超えたときに `true` です。保存したあとに localization が外から（ターミナルなどで）起動し直されたときは、そのコンテナの結果ではないので、保存の状態は `idle` に戻ります。以前の `localization_mapping` と `localization_localization` は無くなりました（ビューアの画面と service_manager を同じ版にしてください）。
 

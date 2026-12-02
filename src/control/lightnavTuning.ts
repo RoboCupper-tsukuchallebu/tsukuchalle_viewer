@@ -37,6 +37,8 @@ export type TuningItem = {
    * 組の名前が 1 つでも無い版では、組の値は読めない（「読めていません」のまま）。組が無ければ 1 つずつ読む。
    */
   readonly optionalReadGroup?: string;
+  /** 保存の確認の画面に出す、ロボットの版についての注意（その版より前では、書いても効かない）。 */
+  readonly versionNote?: string;
   /** true なら、controller の出力は safety_gate の上限（ceiling）で頭打ちになる。画面の上限は、その上限に合わせる。 */
   readonly isCappedBySafetyGate?: boolean;
   /** 値がこの方向に変わるとき、確認の画面に出す注意。 */
@@ -51,8 +53,8 @@ export const tuningNodeLabels: Record<TuningNode, string> = {
 
 export const tuningNodes: readonly TuningNode[] = ["obstacle_monitor", "controller_node", "lightnav_mission"];
 
-type TuningItemSource = Omit<TuningItem, "parameterName" | "isOptionalOnRobot" | "isZeroAllowed" | "valueType" | "riskyChange" | "isCappedBySafetyGate" | "optionalReadGroup"> &
-  Partial<Pick<TuningItem, "isOptionalOnRobot" | "isZeroAllowed" | "valueType" | "riskyChange" | "isCappedBySafetyGate" | "optionalReadGroup">>;
+type TuningItemSource = Omit<TuningItem, "parameterName" | "isOptionalOnRobot" | "isZeroAllowed" | "valueType" | "riskyChange" | "isCappedBySafetyGate" | "optionalReadGroup" | "versionNote"> &
+  Partial<Pick<TuningItem, "isOptionalOnRobot" | "isZeroAllowed" | "valueType" | "riskyChange" | "isCappedBySafetyGate" | "optionalReadGroup" | "versionNote">>;
 
 function defineItem(source: TuningItemSource): TuningItem {
   return {
@@ -125,6 +127,7 @@ export const tuningItems: readonly TuningItem[] = [
     step: 1,
     fractionDigits: 1,
     isOptionalOnRobot: true,
+    versionNote: "この版（develop・PR #118）のロボットには無い項目です。feat/controller-clear-memory-on-stuck の版にだけあり、書いても効かない場合があります。",
     riskyChange: smallerIsLessSafe("死角の障害物を早く忘れます。"),
   }),
   defineItem({
@@ -277,6 +280,7 @@ export const tuningItems: readonly TuningItem[] = [
     step: 1,
     fractionDigits: 0,
     isOptionalOnRobot: true,
+    versionNote: "lightnav の PR #118（局所経路）より前の版のロボットでは、書いても効きません。",
     optionalReadGroup: "local-plan-base",
   }),
   defineItem({
@@ -291,6 +295,7 @@ export const tuningItems: readonly TuningItem[] = [
     step: 0.1,
     fractionDigits: 2,
     isOptionalOnRobot: true,
+    versionNote: "lightnav の PR #118（局所経路）より前の版のロボットでは、書いても効きません。",
     optionalReadGroup: "local-plan-base",
   }),
   defineItem({
@@ -306,6 +311,7 @@ export const tuningItems: readonly TuningItem[] = [
     step: 0.05,
     fractionDigits: 2,
     isOptionalOnRobot: true,
+    versionNote: "lightnav の PR #118（局所経路）より前の版のロボットでは、書いても効きません。",
     optionalReadGroup: "local-plan-base",
     riskyChange: smallerIsLessSafe("障害物の近くを通りやすくなります。"),
   }),
@@ -321,6 +327,7 @@ export const tuningItems: readonly TuningItem[] = [
     step: 0.05,
     fractionDigits: 2,
     isOptionalOnRobot: true,
+    versionNote: "lightnav の PR #118（局所経路）より前の版のロボットでは、書いても効きません。",
     optionalReadGroup: "local-plan-speed",
     riskyChange: smallerIsLessSafe("障害物の近くで速さを落とし始める距離が短くなります。近くまで速く走ります。"),
   }),
@@ -336,6 +343,7 @@ export const tuningItems: readonly TuningItem[] = [
     step: 0.1,
     fractionDigits: 2,
     isOptionalOnRobot: true,
+    versionNote: "lightnav の PR #118（局所経路）より前の版のロボットでは、書いても効きません。",
     optionalReadGroup: "local-plan-speed",
     riskyChange: smallerIsLessSafe("先を見る距離が短くなります。先の障害物に気づくのが遅れます。"),
   }),

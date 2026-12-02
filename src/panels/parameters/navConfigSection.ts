@@ -12,7 +12,8 @@ import {
   type NavConfigChangeRequest,
   type NavConfigSnapshot,
 } from "../../control/navConfig.ts";
-import { readNavConfig, restartNav, saveNavConfig } from "../../control/navConfigClient.ts";
+import { readNavConfig, readNavLifecycle, restartNav, saveNavConfig } from "../../control/navConfigClient.ts";
+import { navLifecyclePollIntervalMs, navLifecycleTimeoutMs } from "../../config.ts";
 import { constraintText, tuningNodeLabels, tuningNodes, type TuningItem } from "../../control/lightnavTuning.ts";
 import { createElement } from "../../layout/dom.ts";
 import type { PanelContext } from "../../layout/panelContext.ts";
@@ -46,9 +47,9 @@ function createItemView(item: TuningItem, onInput: (item: TuningItem, text: stri
 }
 
 /**
- * lightnav の設定ファイル（robot.yaml）への保存の区画（Issue #27）。
+ * lightnav の設定の保存の区画（Issue #27）。書き込み先は robot.local.yaml（robot.yaml は書かない）。
  * 書き込みのスイッチと確認の画面（変更前 → 変更後）を通して service-manager に保存させ、書いた差分を出す。
- * 反映は nav の起動し直し（ロボットが止まるので、別の確認の画面）。
+ * 反映は nav の起動し直し（ロボットが止まるので、別の確認の画面）。起動し直したあと、ノードが active になったかを確かめて出す。
  */
 export function mountNavConfigSection(container: HTMLElement, context: PanelContext): () => void {
   const hasWritingConnection = context.connections.writing !== null;
@@ -64,7 +65,7 @@ export function mountNavConfigSection(container: HTMLElement, context: PanelCont
     createElement(
       "p",
       undefined,
-      "上の調整は、走行中に変えるだけで、nav を起動し直すと設定ファイル（robot.yaml）の値に戻ります。ここでは、設定ファイルそのものを書き換えます。大きくする方向にしか変えられない値も、ここでは小さくできます。書き換えたあと、nav を起動し直すまで、動いているロボットには反映されません。",
+      "上の調整は、走行中に変えるだけで、nav を起動し直すと設定ファイルの値に戻ります。ここでは、設定ファイルに残します。robot.yaml は書き換えず、同じ場所の robot.local.yaml（無ければ作ります）に重ねて書きます。大きくする方向にしか変えられない値も、ここでは小さくできます。書いたあと、nav を起動し直すまで、動いているロボットには反映されません。",
     ),
   );
   const loadLine = createElement("p", "tuning-reason");
@@ -77,7 +78,7 @@ export function mountNavConfigSection(container: HTMLElement, context: PanelCont
   const diffBlock = createElement("pre", "nav-config-diff");
   diffBlock.dataset["navConfig"] = "diff";
   diffBlock.hidden = true;
-  const saveButton = createElement("button", "tuning-button", "設定ファイルに保存");
+  const saveButton = createElement("button", "tuning-button", "robot.local.yaml に保存");
   const resetButton = createElement("button", "tuning-button", "入力を戻す");
   const reloadButton = createElement("button", "tuning-button", "設定ファイルを読み直す");
   const restartButton = createElement("button", "tuning-button", "nav を起動し直して反映");
@@ -172,7 +173,7 @@ export function mountNavConfigSection(container: HTMLElement, context: PanelCont
       return;
     }
     const isConfirmed = await requestConfirmation({
-      title: "設定ファイル（robot.yaml）に保存する",
+      title: "設定ファイル（robot.local.yaml）に保存する",
       lines: request.changes.map(navConfigChangeLine),
       warnings: navConfigWarnings(request.changes),
       confirmLabel: "保存する",
@@ -188,7 +189,8 @@ export function mountNavConfigSection(container: HTMLElement, context: PanelCont
     if (outcome.kind === "ok") {
       const savedNames = new Set(outcome.value.changes.map((change) => `/${change.node}.${change.name}`));
       savedNames.forEach((name) => touchedTexts.delete(name));
-      showResult([`保存しました。元のファイルは ${outcome.value.backupName} に写しました。`, "動いているロボットには、nav を起動し直すまで反映されません。"], false);
+      const backupText = outcome.value.backupName === null ? "robot.local.yaml を新しく作りました。" : `元の robot.local.yaml は ${outcome.value.backupName} に写しました。`;
+      showResult([`保存しました。${backupText}`, "動いているロボットには、nav を起動し直すまで反映されません。"], false);
       diffBlock.textContent = outcome.value.diff;
       diffBlock.hidden = false;
     } else {
@@ -214,9 +216,45 @@ export function mountNavConfigSection(container: HTMLElement, context: PanelCont
     isBusy = true;
     render();
     const outcome = await restartNav();
+    if (outcome.kind === "error") {
+      isBusy = false;
+      showResult([outcome.message], true);
+      render();
+      return;
+    }
+    await waitForActiveNodes();
     isBusy = false;
-    showResult(outcome.kind === "ok" ? ["nav を起動し直しました。起動が済むまで、上の「今の値」は読めません。"] : [outcome.message], outcome.kind === "error");
     render();
+  }
+
+  /** 起動し直したあと、ノードがすべて active になるまで（上限まで）読み、結果を出す。compose の成功だけでは、起動し直せたとは言わない。 */
+  async function waitForActiveNodes(): Promise<void> {
+    const deadline = Date.now() + navLifecycleTimeoutMs;
+    showResult(["nav を起動し直しました。ノードが active になるのを待っています。"], false);
+    let lastNodes: ReadonlyMap<string, string | null> = new Map();
+    while (!isDisposed && Date.now() < deadline) {
+      await new Promise((resolve) => window.setTimeout(resolve, navLifecyclePollIntervalMs));
+      const lifecycle = await readNavLifecycle();
+      if (lifecycle.kind === "ok") {
+        lastNodes = lifecycle.value.nodes;
+        if (lifecycle.value.isAllActive) {
+          showResult(["nav を起動し直しました。すべてのノードが active です。上の「今の値」は、少し待つと読み直されます。"], false);
+          return;
+        }
+      }
+    }
+    if (isDisposed) {
+      return;
+    }
+    const notActive = [...lastNodes].filter(([, state]) => state !== "active").map(([name, state]) => `${name}: ${state ?? "読めません"}`);
+    showResult(
+      [
+        `起動し直しましたが、${String(navLifecycleTimeoutMs / 1000)} 秒たってもノードが active になっていません。ロボットは走れない状態かもしれません。`,
+        notActive.length === 0 ? "ノードの状態を読めませんでした。" : `active でないノード: ${notActive.join(" / ")}`,
+        "設定値がノードに拒まれた可能性があります。ロボットのログを確認してください（robot.local.yaml.bak-*-viewer で元に戻せます）。",
+      ],
+      true,
+    );
   }
 
   saveButton.addEventListener("click", () => {

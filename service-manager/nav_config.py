@@ -1,8 +1,10 @@
-"""Read and edit the parameters of lightnav's robot.yaml, line by line, for the viewer.
+"""Read robot.yaml and write the viewer's overrides into robot.local.yaml (Issue #27), line by line.
 
-Only the allowlist in nav_config_items.json can be written. The text of the file is edited as lines (not parsed and dumped), so comments,
-blank lines and the order of the keys stay as they are. A layout this module does not understand (tabs, flow style, anchors, a duplicated key,
-a value that is not a plain number) is refused instead of guessed at.
+robot.yaml is never written (it belongs to the repository: lightweight-nav-stack docker/config/robot.yaml, and its deploy.sh stops when the copy
+on the robot differs). The viewer writes the parameters of its allowlist (nav_config_items.json) into robot.local.yaml in the same directory,
+in the form `node:` / `  ros__parameters:` / `    name: number`. lightnav reads robot.local.yaml after robot.yaml, so its values win.
+Because the viewer owns robot.local.yaml, only that form is accepted when it is read: a quoted key, a `/**` section, a duplicate, a tab,
+a key outside the allowlist or a value that is not a plain number is refused instead of guessed at. Comments and blank lines are kept.
 """
 import difflib
 import hashlib
@@ -13,11 +15,20 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ITEMS_FILE = Path(__file__).with_name("nav_config_items.json")
+BASE_FILE = "robot.yaml"
+OVERLAY_FILE = "robot.local.yaml"
+OVERLAY_HEADER = (
+    "# Written by the tsukuchalle viewer (Issue #27). lightnav reads this file after robot.yaml, so these values win.\n"
+    "# Only the viewer's allowlist, in the form node: / ros__parameters: / name: number. Delete a line to go back to robot.yaml.\n"
+)
 PARAMETERS_KEY = "ros__parameters"
 MAXIMUM_CHANGE_COUNT = 32
 SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 NUMBER_PATTERN = re.compile(r"[-+]?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?")
 INTEGER_PATTERN = re.compile(r"[-+]?\d+")
+NODE_LINE_PATTERN = re.compile(r"^(?P<node>[a-z_][a-z_0-9]*):[ ]*(#.*)?$")
+PARAMETERS_LINE_PATTERN = re.compile(r"^  ros__parameters:[ ]*(#.*)?$")
+KEY_LINE_PATTERN = re.compile(r"^    (?P<name>[a-z_][a-z_0-9]*):[ ]+(?P<value>[-+]?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?)([ ]+#.*|[ ]*)$")
 VALUE_PATTERN = re.compile(r"^(?P<head>[ ]+)(?P<value>[^\s#]\S*)(?P<tail>(?:[ ]+#.*)?[ ]*)$")
 KEY_PATTERN = re.compile(r"^(?P<key>[^\s:#'\"{}\[\]][^:#]*?):(?P<rest>(?:[ ].*)?)$")
 # The values the node uses when the file does not set them (lightweight-nav-stack, feat/local-plan-layer and develop).
@@ -76,6 +87,7 @@ class AppliedChange:
     item: NavConfigItem
     before: float | int | None
     after: float | int
+    before_source: str | None = None  # BASE_FILE, OVERLAY_FILE or None (not set: the node's default)
 
 
 def load_items(path=ITEMS_FILE):
@@ -93,6 +105,11 @@ def load_items(path=ITEMS_FILE):
 
 def sha256_of(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def combined_sha256(base_data, overlay_data):
+    """The hash a save has to quote: it changes when robot.yaml or robot.local.yaml changes (a missing overlay counts as empty)."""
+    return sha256_of(sha256_of(base_data).encode() + b"\0" + sha256_of(overlay_data or b"").encode())
 
 
 def format_number(item, value):
@@ -244,19 +261,75 @@ def read_value(lines, node, name):
     return int(text) if INTEGER_PATTERN.fullmatch(text) else float(text)
 
 
-def read_values(text, items):
-    """Values of the allowlist: {"node": {"name": number or None}}, and the names written in a form that cannot be edited."""
-    lines = split_lines(text)
+def check_overlay(lines, items):
+    """Accept only the form the viewer writes into robot.local.yaml. Raise NavConfigFileError for anything else."""
+    allowed = {item.key for item in items}
+    nodes = {item.node for item in items}
+    seen_nodes = set()
+    seen_keys = set()
+    node = None
+    expects_parameters = False
+    in_parameters = False
+    for number, raw in enumerate(lines, start=1):
+        line = raw.rstrip("\r\n")
+        if line.strip() == "" or line.lstrip().startswith("#"):
+            continue
+        node_match = NODE_LINE_PATTERN.match(line)
+        if node_match is not None and not expects_parameters:
+            node = node_match.group("node")
+            if node not in nodes or node in seen_nodes:
+                raise NavConfigFileError(f"{OVERLAY_FILE} line {number}: unexpected or repeated node")
+            seen_nodes.add(node)
+            expects_parameters, in_parameters = True, False
+        elif PARAMETERS_LINE_PATTERN.match(line) is not None and expects_parameters:
+            expects_parameters, in_parameters = False, True
+        elif in_parameters and (key_match := KEY_LINE_PATTERN.match(line)) is not None:
+            key = (node, key_match.group("name"))
+            if key not in allowed or key in seen_keys:
+                raise NavConfigFileError(f"{OVERLAY_FILE} line {number}: parameter outside the allowlist or repeated")
+            seen_keys.add(key)
+        else:
+            raise NavConfigFileError(f"{OVERLAY_FILE} line {number}: not in the form the viewer writes")
+    if expects_parameters:
+        raise NavConfigFileError(f"{OVERLAY_FILE}: a node without ros__parameters")
+    return lines
+
+
+def overlay_lines(overlay_text, items):
+    """Lines of robot.local.yaml (checked), or the header alone when the file does not exist yet (overlay_text is None)."""
+    if overlay_text is None:
+        return OVERLAY_HEADER.splitlines(keepends=True)
+    return check_overlay(split_lines(overlay_text), items)
+
+
+def effective_value(base_lines, lines_of_overlay, key):
+    """(value, source) of a parameter: robot.local.yaml wins over robot.yaml. (None, None) when neither sets it."""
+    overlay_value = read_value(lines_of_overlay, *key)
+    if overlay_value is not None:
+        return overlay_value, OVERLAY_FILE
+    base_value = read_value(base_lines, *key)
+    return (base_value, BASE_FILE) if base_value is not None else (None, None)
+
+
+def read_values(base_text, overlay_text, items):
+    """What the files set for the allowlist, robot.local.yaml over robot.yaml.
+
+    Return ({"node": {"name": number or None}}, {"node": {"name": "robot.yaml" | "robot.local.yaml" | None}}, names in a form that cannot be read).
+    """
+    base_lines = split_lines(base_text)
+    lines_of_overlay = overlay_lines(overlay_text, items)
     values = {}
+    sources = {}
     unreadable = []
     for item in items:
         try:
-            value = read_value(lines, item.node, item.name)
+            value, source = effective_value(base_lines, lines_of_overlay, item.key)
         except NavConfigFileError:
-            value = None
+            value, source = None, None
             unreadable.append(f"{item.node}.{item.name}")
         values.setdefault(item.node, {})[item.name] = value
-    return values, unreadable
+        sources.setdefault(item.node, {})[item.name] = source
+    return values, sources, unreadable
 
 
 # ---- editing ----
@@ -299,7 +372,7 @@ def last_content_index(lines, start, end):
     return max((index for index in range(start, end) if is_content(lines[index])), default=start)
 
 
-def check_relations(lines, changes):
+def check_relations(base_lines, lines_of_overlay, changes):
     """Values that depend on each other must stay in order: the node refuses to configure otherwise, and nav would not start."""
     changed = {change.item.key for change in changes}
     for smaller, larger in RELATIONS:
@@ -307,25 +380,30 @@ def check_relations(lines, changes):
             continue
         values = []
         for key in (smaller, larger):
-            value = read_value(lines, *key)
+            value, _ = effective_value(base_lines, lines_of_overlay, key)
             values.append(CODE_DEFAULTS[key] if value is None else value)
         if values[0] > values[1]:
             raise NavConfigRequestError(f"{smaller[1]} must not be above {larger[1]} (the node would refuse to start)")
 
 
-def apply_changes(text, changes):
-    """Return (new text, applied changes). Raises before anything is written when a change cannot be made."""
-    lines = split_lines(text)
+def apply_changes(base_text, overlay_text, changes, items):
+    """Return (new text of robot.local.yaml, applied changes). overlay_text is None when the file does not exist yet.
+
+    Raises before anything is written when a change cannot be made. robot.yaml is only read.
+    """
+    base_lines = split_lines(base_text)
+    lines = overlay_lines(overlay_text, items)
     applied = []
     for change in changes:
-        before = read_value(lines, change.item.node, change.item.name)
-        # A value the file already has is left as it is (its spelling, for example 0.3 against 0.30, stays).
-        if before is not None and float(before) == float(change.value):
+        before, source = effective_value(base_lines, lines, change.item.key)
+        # A value that is already in effect, with the same kind (an integer written for a double stays wrong: node refuses its type), is left alone.
+        if before is not None and float(before) == float(change.value) and isinstance(before, int) == (change.item.value_type == "integer"):
             continue
         lines = set_value(lines, change.item, change.value)
-        applied.append(AppliedChange(item=change.item, before=before, after=change.value))
-    check_relations(lines, changes)
+        applied.append(AppliedChange(item=change.item, before=before, after=change.value, before_source=source))
+    check_relations(base_lines, lines, changes)
     # Read everything back from the new text: a change that did not land as intended must not be written.
+    check_overlay(lines, items)
     for change in applied:
         written = read_value(lines, change.item.node, change.item.name)
         if written is None or float(written) != float(change.after) or (change.item.value_type == "integer") != isinstance(written, int):
@@ -335,5 +413,5 @@ def apply_changes(text, changes):
 
 def make_diff(old_text, new_text):
     return "".join(difflib.unified_diff(
-        old_text.splitlines(keepends=True), new_text.splitlines(keepends=True), fromfile="robot.yaml", tofile="robot.yaml (viewer)", n=1,
+        old_text.splitlines(keepends=True), new_text.splitlines(keepends=True), fromfile=OVERLAY_FILE, tofile=f"{OVERLAY_FILE} (viewer)", n=1,
     ))

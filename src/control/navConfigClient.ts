@@ -74,3 +74,27 @@ export async function restartNav(fetcher: Fetcher = fetch): Promise<NavConfigOut
     return { kind: "error", message: "nav を起動し直せたか分かりません。サービスの状態を確認してください" };
   }
 }
+
+export type NavLifecycle = {
+  /** ノード名 → lifecycle の状態（読めなければ null）。 */
+  readonly nodes: ReadonlyMap<string, string | null>;
+  readonly isAllActive: boolean;
+};
+
+/** nav のノードの lifecycle の状態。起動し直したあとの成否を、compose の終了コードではなく、ノードが active になったかで見る。 */
+export async function readNavLifecycle(fetcher: Fetcher = fetch): Promise<NavConfigOutcome<NavLifecycle>> {
+  try {
+    const response = await fetcher("/api/services/nav/lifecycle", { headers: requestHeaders, cache: "no-store" });
+    if (!response.ok) {
+      return { kind: "error", message: await describeFailure(response, "ノードの状態を読めませんでした") };
+    }
+    const body: unknown = await response.json();
+    if (typeof body !== "object" || body === null || !("nodes" in body) || typeof body.nodes !== "object" || body.nodes === null || !("all_active" in body)) {
+      return { kind: "error", message: "ノードの状態の返事の形が違います" };
+    }
+    const nodes = new Map(Object.entries(body.nodes).map(([name, state]): [string, string | null] => [name, typeof state === "string" ? state : null]));
+    return { kind: "ok", value: { nodes, isAllActive: body.all_active === true } };
+  } catch {
+    return { kind: "error", message: "ノードの状態を読めませんでした（service-manager につながりません）" };
+  }
+}

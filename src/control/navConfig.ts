@@ -9,18 +9,23 @@ import {
 } from "./lightnavTuning.ts";
 
 /**
- * lightnav の設定ファイル（robot.yaml）への保存（Issue #27）。
+ * lightnav の設定の保存（Issue #27）。書き込み先は robot.local.yaml（robot.yaml は書かない。lightnav が robot.yaml のあとに重ねて読む）。
  * 保存できる項目は、実行時に変えられる項目（表示だけの項目を除く）と同じ。service-manager の許可リスト
  * （service-manager/nav_config_items.json）と一致させる（test/navConfig.test.ts が突き合わせる）。
  * 範囲・順序の制約を最後に守るのは service-manager で、ここの検査は防護ではない。
  */
 export const savableItems: readonly TuningItem[] = tuningItems.filter((item) => item.direction !== "read-only");
 
+/** 値の出どころのファイル。 */
+export type NavConfigSource = "robot.yaml" | "robot.local.yaml";
+
 export type NavConfigSnapshot = {
-  /** 読んだファイルの sha256。保存はこの値を添え、違えば（読んだあとに変わっていれば）service-manager が断る。 */
+  /** 読んだファイル（robot.yaml と robot.local.yaml）の sha256。保存はこの値を添え、違えば（読んだあとに変わっていれば）service-manager が断る。 */
   readonly sha256: string;
-  /** ファイルが設定している値（ブリッジでの名前 → 値）。ファイルに無い項目は入らない。 */
+  /** 効いている値（robot.local.yaml が robot.yaml に重なった値。ブリッジでの名前 → 値）。どちらにも無い項目は入らない。 */
   readonly values: ReadonlyMap<string, number>;
+  /** 値の出どころ（ブリッジでの名前 → ファイル）。値が入らない項目は入らない。 */
+  readonly sources: ReadonlyMap<string, NavConfigSource>;
   /** ファイルの書き方が編集できない項目（ブリッジでの名前）。 */
   readonly unreadableNames: ReadonlySet<string>;
   readonly isWritable: boolean;
@@ -40,14 +45,23 @@ export function parseNavConfigSnapshot(body: unknown): NavConfigSnapshot | null 
     return null;
   }
   const values = new Map<string, number>();
+  const sources = new Map<string, NavConfigSource>();
+  const sourceRecords = isRecord(body["sources"]) ? body["sources"] : {};
   for (const [node, nodeValues] of Object.entries(body["values"])) {
     if (!isRecord(nodeValues)) {
       return null;
     }
+    const nodeSources = sourceRecords[node];
     for (const [name, value] of Object.entries(nodeValues)) {
-      if (typeof value === "number" && Number.isFinite(value)) {
-        values.set(parameterNameOf(node, name), value);
+      if (typeof value !== "number" || !Number.isFinite(value)) {
+        continue;
       }
+      const source = isRecord(nodeSources) ? nodeSources[name] : undefined;
+      if (source !== "robot.yaml" && source !== "robot.local.yaml") {
+        return null;
+      }
+      values.set(parameterNameOf(node, name), value);
+      sources.set(parameterNameOf(node, name), source);
     }
   }
   const unreadable = body["unreadable"];
@@ -59,12 +73,12 @@ export function parseNavConfigSnapshot(body: unknown): NavConfigSnapshot | null 
         })
       : [],
   );
-  return { sha256: body["sha256"], values, unreadableNames, isWritable: body["writable"] === true };
+  return { sha256: body["sha256"], values, sources, unreadableNames, isWritable: body["writable"] === true };
 }
 
 export type NavConfigChange = {
   readonly item: TuningItem;
-  /** ファイルの今の値。ファイルに無ければ null（ノードの既定値で動いている）。 */
+  /** 今効いている値（robot.local.yaml が robot.yaml に重なった値）。どちらにも無ければ null（ノードの既定値で動いている）。 */
   readonly before: number | null;
   readonly after: number;
 };
@@ -110,7 +124,9 @@ export function buildNavConfigSaveBody(snapshot: NavConfigSnapshot, changes: rea
 }
 
 export type NavConfigSaveResult = {
-  readonly backupName: string;
+  /** 書く前に写した robot.local.yaml の名前。robot.local.yaml を作ったときは写すものが無いので null。 */
+  readonly backupName: string | null;
+  readonly isCreated: boolean;
   readonly sha256: string;
   readonly diff: string;
   readonly changes: readonly { readonly node: string; readonly name: string; readonly before: number | null; readonly after: number }[];
@@ -118,7 +134,8 @@ export type NavConfigSaveResult = {
 
 /** 保存の応答を検査して取り込む。形が違えば null。 */
 export function parseNavConfigSaveResult(body: unknown): NavConfigSaveResult | null {
-  if (!isRecord(body) || body["ok"] !== true || typeof body["backup"] !== "string" || typeof body["sha256"] !== "string" || typeof body["diff"] !== "string" || !Array.isArray(body["changes"])) {
+  const backup = isRecord(body) ? body["backup"] : undefined;
+  if (!isRecord(body) || body["ok"] !== true || (typeof backup !== "string" && backup !== null) || typeof body["sha256"] !== "string" || typeof body["diff"] !== "string" || !Array.isArray(body["changes"])) {
     return null;
   }
   const changes: NavConfigSaveResult["changes"][number][] = [];
@@ -129,7 +146,7 @@ export function parseNavConfigSaveResult(body: unknown): NavConfigSaveResult | n
     const before = entry["before"];
     changes.push({ node: entry["node"], name: entry["name"], before: typeof before === "number" ? before : null, after: entry["after"] });
   }
-  return { backupName: body["backup"], sha256: body["sha256"], diff: body["diff"], changes };
+  return { backupName: backup, isCreated: body["is_created"] === true, sha256: body["sha256"], diff: body["diff"], changes };
 }
 
 export function navConfigFileValueText(item: TuningItem, snapshot: NavConfigSnapshot | undefined): string {
@@ -140,7 +157,12 @@ export function navConfigFileValueText(item: TuningItem, snapshot: NavConfigSnap
     return "設定ファイルの値: 数ではない書き方です（画面からは変えられません）";
   }
   const value = snapshot.values.get(item.parameterName);
-  return value === undefined ? "設定ファイルの値: 書かれていません（ノードの既定値で動きます）" : `設定ファイルの値: ${formatTuningValue(item, value)}`;
+  if (value === undefined) {
+    return "設定ファイルの値: 書かれていません（ノードの既定値で動きます）";
+  }
+  const source = snapshot.sources.get(item.parameterName);
+  const sourceText = source === "robot.local.yaml" ? "robot.local.yaml で上書き" : "robot.yaml";
+  return `設定ファイルの値: ${formatTuningValue(item, value)}（${sourceText}）`;
 }
 
 export function navConfigInputText(item: TuningItem, snapshot: NavConfigSnapshot): string {
@@ -155,9 +177,9 @@ export function navConfigChangeLine({ item, before, after }: NavConfigChange): s
 }
 
 export const navConfigBaseWarnings: readonly string[] = [
-  "robot.yaml を書き換えます。書く前に、元のファイルを robot.yaml.bak-<日時>-viewer として同じ場所に写します。",
-  "動いているロボットには、まだ反映されません。nav を起動し直したとき（起動し直すとロボットは止まります）に、設定ファイルの値になります。",
-  "lightweight-nav-stack の deploy.sh は、ロボットの robot.yaml がリポジトリの docker/config/robot.yaml と違うと止まります。ずっと使う値は、リポジトリの docker/config/robot.yaml にも PR で入れてください。",
+  "robot.local.yaml に書きます（robot.yaml は書きません）。robot.local.yaml があれば、書く前に robot.local.yaml.bak-<日時>-viewer として同じ場所に写します（新しい 20 個を残します）。",
+  "lightnav が robot.local.yaml を robot.yaml のあとに重ねて読む版でだけ、値が効きます。その版より前では、書いても何も変わりません。",
+  "動いているロボットには、まだ反映されません。nav を起動し直したとき（起動し直すとロボットは止まります）に、反映されます。",
 ];
 
 /** 保存の確認の画面の注意。安全側にしか変えられない値を小さくするのは、ここが唯一の歯止め。 */
@@ -167,8 +189,8 @@ export function navConfigWarnings(changes: readonly NavConfigChange[]): string[]
     if (before === null) {
       warnings.push(`${item.label}: 設定ファイルにまだ無い項目を足します。ノードの既定値から変わることがあります。`);
     }
-    if (item.optionalReadGroup?.startsWith("local-plan") === true) {
-      warnings.push(`${item.label}: lightnav の PR #118（局所経路）より前の版のロボットでは、書いても効きません。`);
+    if (item.versionNote !== undefined) {
+      warnings.push(`${item.label}: ${item.versionNote}`);
     }
     if (item.isCappedBySafetyGate === true) {
       warnings.push(`${item.label}: 実際の指令は safety_gate の上限で頭打ちになります（ここで上げても、それ以上は出ません）。`);
@@ -180,13 +202,17 @@ export function navConfigWarnings(changes: readonly NavConfigChange[]): string[]
     if (before !== null && item.direction === "increase-only" && after < before) {
       warnings.push(`${item.label}: 実行時には小さくできない値（安全に関わる値）を、設定ファイルで小さくします。`);
     }
+    if (item.direction === "increase-only" && after === 0) {
+      warnings.push(`${item.label}: 0 にします。この判定の余裕（範囲）がなくなります。`);
+    }
   }
   return warnings;
 }
 
 export const restartConfirmationWarnings: readonly string[] = [
   "nav を起動し直すと、ロボットは止まります。実行中の mission は切れます。",
-  "起動し直している間は、自動走行の指令が出ません。ロボットが動いていないことを確かめてから押してください。",
+  "mission が走行中（FOLLOWING / PLANNING）のときは、起動し直しを断られます。先に停止してください。",
+  "起動し直す前に safety_gate を deactivate します。起動し直しのあと、ノードがすべて active になったかを確かめて、結果を出します。",
   "起動し直したあとの値は、設定ファイルの値になります（画面で実行時に変えた値は、設定ファイルと同じでなければ消えます）。",
 ];
 
@@ -210,7 +236,7 @@ export function navConfigSaveBlockedReason(input: NavConfigApplyConditionInput):
     return "設定ファイルを読めていません";
   }
   if (!input.snapshot.isWritable) {
-    return "設定ファイルが読み取り専用でマウントされています（service-manager の compose.yaml を確認してください）";
+    return "config ディレクトリが読み取り専用でマウントされています（service-manager の compose.yaml を確認してください）";
   }
   if (input.isBusy) {
     return "前の操作の返事を待っています";
@@ -219,7 +245,7 @@ export function navConfigSaveBlockedReason(input: NavConfigApplyConditionInput):
     return "入力に問題があります";
   }
   if (input.request.changes.length === 0) {
-    return "入力が設定ファイルの値と同じです";
+    return "入力が今効いている値と同じです";
   }
   return null;
 }

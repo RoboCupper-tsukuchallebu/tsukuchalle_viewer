@@ -123,6 +123,9 @@ export const teleopSpeedReadTimeoutMs = 5000;
 
 /** 今の値を読み直す間隔。前の返事が来るまでは次を送らない。 */
 export const lightnavTuningPollIntervalMs = 3000;
+// nav を起動し直したあと、ノードが active になったかを読む間隔と、待つ上限（ミリ秒）。
+export const navLifecyclePollIntervalMs = 3000;
+export const navLifecycleTimeoutMs = 90_000;
 
 /**
  * 今の値の読み直しで、返事を待つ時間。ブリッジはノードごとに最大 5 秒待つので、それより長くする

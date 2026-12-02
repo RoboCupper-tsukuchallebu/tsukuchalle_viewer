@@ -1,15 +1,17 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { tuningItems, type TuningItem } from "../src/control/lightnavTuning.ts";
+import { tuningItems, validateTuningInput, type TuningItem } from "../src/control/lightnavTuning.ts";
 import {
   buildNavConfigChangeRequest,
   buildNavConfigSaveBody,
   navConfigChangeLine,
+  navConfigFileValueText,
   navConfigSaveBlockedReason,
   navConfigWarnings,
   navRestartBlockedReason,
   parseNavConfigSaveResult,
   parseNavConfigSnapshot,
+  restartConfirmationWarnings,
   savableItems,
   type NavConfigSnapshot,
 } from "../src/control/navConfig.ts";
@@ -17,7 +19,8 @@ import {
 const sha256 = "a".repeat(64);
 
 function snapshotOf(values: Record<string, number>, overrides: Partial<NavConfigSnapshot> = {}): NavConfigSnapshot {
-  return { sha256, values: new Map(Object.entries(values)), unreadableNames: new Set(), isWritable: true, ...overrides };
+  const sources = new Map(Object.keys(values).map((name): [string, "robot.yaml"] => [name, "robot.yaml"]));
+  return { sha256, values: new Map(Object.entries(values)), sources, unreadableNames: new Set(), isWritable: true, ...overrides };
 }
 
 const nameOf = (shortName: string): string => {
@@ -58,12 +61,19 @@ describe("service-manager の許可リストとの一致", () => {
 });
 
 describe("設定ファイルの読み取り", () => {
-  test("値・ハッシュ・書き込めるかを取り込む。ファイルに無い項目（null）は入らない", () => {
+  test("効いている値・出どころ・ハッシュ・書き込めるかを取り込む。どちらのファイルにも無い項目（null）は入らない", () => {
     const snapshot = parseNavConfigSnapshot({
       sha256, writable: true, unreadable: ["controller_node.w_max"],
-      values: { controller_node: { v_max: 0.3, v_avoid: null, w_max: null }, obstacle_monitor: { stop_zone_x_m: 0.3 } },
+      values: { controller_node: { v_max: 0.5, v_avoid: null, w_max: null }, obstacle_monitor: { stop_zone_x_m: 0.3 } },
+      sources: { controller_node: { v_max: "robot.local.yaml", v_avoid: null, w_max: null }, obstacle_monitor: { stop_zone_x_m: "robot.yaml" } },
     });
-    expect(snapshot?.values.get(nameOf("v_max"))).toBe(0.3);
+    expect(snapshot?.values.get(nameOf("v_max"))).toBe(0.5);
+    expect(snapshot?.sources.get(nameOf("v_max"))).toBe("robot.local.yaml");
+    expect(snapshot?.sources.get(nameOf("stop_zone_x_m"))).toBe("robot.yaml");
+    expect(navConfigFileValueText(itemOf("v_max"), snapshot ?? undefined)).toBe("設定ファイルの値: 0.50 m/s（robot.local.yaml で上書き）");
+    expect(navConfigFileValueText(itemOf("stop_zone_x_m"), snapshot ?? undefined)).toBe("設定ファイルの値: 0.30 m（robot.yaml）");
+    expect(navConfigFileValueText(itemOf("v_avoid"), snapshot ?? undefined)).toContain("書かれていません");
+    expect(navConfigFileValueText(itemOf("w_max"), snapshot ?? undefined)).toContain("画面からは変えられません");
     expect(snapshot?.values.has(nameOf("v_avoid"))).toBe(false);
     expect(snapshot?.values.get(nameOf("stop_zone_x_m"))).toBe(0.3);
     expect(snapshot?.unreadableNames.has(nameOf("w_max"))).toBe(true);
@@ -74,6 +84,8 @@ describe("設定ファイルの読み取り", () => {
     expect(parseNavConfigSnapshot(null)).toBeNull();
     expect(parseNavConfigSnapshot({ sha256: "x", values: {} })).toBeNull();
     expect(parseNavConfigSnapshot({ sha256, values: { controller_node: 1 } })).toBeNull();
+    expect(parseNavConfigSnapshot({ sha256, values: { controller_node: { v_max: 0.3 } } })).toBeNull(); // 出どころが無い（古い service-manager）
+    expect(parseNavConfigSnapshot({ sha256, values: { controller_node: { v_max: 0.3 } }, sources: { controller_node: { v_max: "other.yaml" } } })).toBeNull();
     expect(parseNavConfigSnapshot([])).toBeNull();
   });
 });
@@ -121,11 +133,13 @@ describe("保存する項目", () => {
 describe("確認の画面の注意", () => {
   const warningsFor = (shortName: string, before: number | null, after: number): string => navConfigWarnings([{ item: itemOf(shortName), before, after }]).join("\n");
 
-  test("いつも、設定ファイルを書き換えること・写しを作ること・反映は起動し直しのあとであること・deploy.sh が止まることを書く", () => {
+  test("いつも、robot.local.yaml に書くこと（robot.yaml は書かない）・写しを作ること・lightnav が重ねて読む版でだけ効くこと・反映は起動し直しのあとであることを書く", () => {
     const text = warningsFor("w_max", 0.4, 0.5);
-    expect(text).toContain("robot.yaml.bak-<日時>-viewer");
+    expect(text).toContain("robot.local.yaml に書きます（robot.yaml は書きません）");
+    expect(text).toContain("robot.local.yaml.bak-<日時>-viewer");
+    expect(text).toContain("重ねて読む版でだけ、値が効きます");
     expect(text).toContain("起動し直すとロボットは止まります");
-    expect(text).toContain("deploy.sh");
+    expect(text).not.toContain("deploy.sh");
   });
 
   test("安全に関わる値（大きくする方向だけの値）を小さくするときは、実行時には小さくできない値だと書く", () => {
@@ -140,6 +154,25 @@ describe("確認の画面の注意", () => {
     expect(warningsFor("v_avoid", null, 0.2)).toContain("設定ファイルにまだ無い項目を足します");
     expect(warningsFor("local_goal_distance_m", 2.5, 3)).toContain("PR #118（局所経路）より前の版のロボットでは、書いても効きません");
     expect(warningsFor("v_max", 0.3, 0.5)).not.toContain("PR #118");
+  });
+
+  test("memory_unobserved_max_age_s は develop にも PR #118 にも無いので、書いても効かない場合があると書く", () => {
+    expect(warningsFor("memory_unobserved_max_age_s", 30, 60)).toContain("書いても効かない場合があります");
+  });
+
+  test("安全側にしか変えられない値を 0 にするときは、ユーザー決定で下限は付けないが、判定の余裕がなくなると書く", () => {
+    expect(validateTuningInput(itemOf("stop_zone_x_m"), "0")).toBeNull();
+    expect(warningsFor("stop_zone_x_m", 0.3, 0)).toContain("0 にします。この判定の余裕（範囲）がなくなります");
+    expect(warningsFor("stop_zone_x_m", 0.3, 0)).toContain("実行時には小さくできない値");
+    expect(warningsFor("stop_zone_x_m", 0.3, 0.2)).not.toContain("0 にします");
+  });
+
+  test("nav の起動し直しの確認には、ロボットが止まること・走行中は断られること・safety_gate を先に deactivate すること・active の確認を書く", () => {
+    const text = restartConfirmationWarnings.join("\n");
+    expect(text).toContain("ロボットは止まります");
+    expect(text).toContain("FOLLOWING / PLANNING");
+    expect(text).toContain("safety_gate を deactivate");
+    expect(text).toContain("すべて active");
   });
 });
 
@@ -172,12 +205,17 @@ describe("押せない理由", () => {
 });
 
 describe("保存の返事", () => {
+  test("robot.local.yaml を新しく作ったとき（写しが無い）も取り込む", () => {
+    const result = parseNavConfigSaveResult({ ok: true, backup: null, is_created: true, sha256, diff: "+x\n", changes: [] });
+    expect(result).toMatchObject({ backupName: null, isCreated: true });
+  });
+
   test("差分・写しの名前・変更の一覧を取り込む。形が違えば null", () => {
     const result = parseNavConfigSaveResult({
-      ok: true, backup: "robot.yaml.bak-20261202T000000Z-viewer", sha256, diff: "-a\n+b\n",
+      ok: true, backup: "robot.local.yaml.bak-20261202T000000Z-viewer", sha256, diff: "-a\n+b\n",
       changes: [{ node: "controller_node", name: "v_max", before: 0.3, after: 0.5 }, { node: "controller_node", name: "v_avoid", before: null, after: 0.2 }],
     });
-    expect(result?.backupName).toBe("robot.yaml.bak-20261202T000000Z-viewer");
+    expect(result?.backupName).toBe("robot.local.yaml.bak-20261202T000000Z-viewer");
     expect(result?.changes[1]?.before).toBeNull();
     expect(parseNavConfigSaveResult({ ok: true })).toBeNull();
     expect(parseNavConfigSaveResult({ ok: true, backup: "b", sha256, diff: "", changes: [{ node: 1 }] })).toBeNull();
