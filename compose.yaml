@@ -29,5 +29,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${DRIVERS_DIR}:${DRIVERS_DIR}:ro
       - ${LIGHTNAV_DIR}:${LIGHTNAV_DIR}:ro
+      # robot.yaml は画面から保存する（Issue #27）。config ディレクトリだけを書き込み可にする（元の写しをここに作るため）。
+      - ${LIGHTNAV_DIR}/config:${LIGHTNAV_DIR}/config:rw
       - ${BAGS_DIR}:${BAGS_DIR}:ro
     restart: unless-stopped

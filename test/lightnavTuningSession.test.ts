@@ -69,11 +69,14 @@ const ordinaryReading: Parameter[] = [
 async function startedSession(stub: StubClient): Promise<LightnavTuningSession> {
   const session = new LightnavTuningSession(stub.client, () => undefined);
   session.start();
-  // 要求は、obstacle_monitor・controller_node・lightnav_mission・（版によって無い名前）の順。
+  // 要求は、obstacle_monitor・controller_node・lightnav_mission・（版によって無い名前: memory_unobserved、局所経路の 2 組）の順。
   stub.getCalls[0]?.resolve(ordinaryReading.slice(0, 1));
   stub.getCalls[1]?.resolve(ordinaryReading.slice(1));
   stub.getCalls[2]?.resolve([]);
   stub.getCalls[3]?.reject(new Error("timeout"));
+  // 版によって無い名前の組（局所経路）も、このロボットには無い
+  stub.getCalls[4]?.reject(new Error("timeout"));
+  stub.getCalls[5]?.reject(new Error("timeout"));
   await flush();
   return session;
 }
@@ -91,11 +94,13 @@ describe("読み直し", () => {
     const session = await startedSession(stub);
 
     // Assert
-    expect(stub.getCalls.map((call) => call.names.length)).toEqual([4, 4, 2, 1]);
+    expect(stub.getCalls.map((call) => call.names.length)).toEqual([8, 5, 2, 1, 3, 2]);
     expect(stub.getCalls[0]?.names.every((name) => name.startsWith("/obstacle_monitor."))).toBe(true);
     expect(stub.getCalls[1]?.names.every((name) => name.startsWith("/controller_node."))).toBe(true);
     expect(stub.getCalls[2]?.names.every((name) => name.startsWith("/lightnav_mission."))).toBe(true);
     expect(stub.getCalls[3]?.names).toEqual([nameOf("memory_unobserved_max_age_s")]);
+    expect(stub.getCalls[4]?.names).toEqual([nameOf("local_plan_enabled"), nameOf("local_goal_distance_m"), nameOf("local_plan_min_clearance_m")]);
+    expect(stub.getCalls[5]?.names).toEqual([nameOf("local_plan_full_speed_clearance_m"), nameOf("local_plan_speed_check_m")]);
     expect(session.readings.get(nameOf("inflation_radius_m"))).toEqual({ value: 0.4, readAtMs: 1_000_000 });
     expect(session.readings.get(nameOf("arc_candidate_count"))?.value).toBe(15);
     expect(session.readings.has(nameOf("memory_unobserved_max_age_s"))).toBe(false);
@@ -110,10 +115,9 @@ describe("読み直し", () => {
 
     // Act
     const pending = session.readNow();
-    stub.getCalls[4]?.resolve([]);
-    stub.getCalls[5]?.resolve([{ name: nameOf("w_max"), value: 0.5, type: "float64" }]);
     stub.getCalls[6]?.resolve([]);
-    stub.getCalls[7]?.resolve([]);
+    stub.getCalls[7]?.resolve([{ name: nameOf("w_max"), value: 0.5, type: "float64" }]);
+    [8, 9, 10, 11].forEach((index) => stub.getCalls[index]?.resolve([]));
     await pending;
 
     // Assert
@@ -129,9 +133,9 @@ describe("読み直し", () => {
 
     // Act（controller_node の要求だけ、返事が来ない）
     const pending = session.readNow();
-    stub.getCalls[4]?.resolve([{ name: nameOf("inflation_radius_m"), value: 0.5, type: "float64" }]);
-    stub.getCalls[6]?.resolve([{ name: nameOf("final_arrival_radius_m"), value: 0.6, type: "float64" }]);
-    stub.getCalls[7]?.resolve([]);
+    stub.getCalls[6]?.resolve([{ name: nameOf("inflation_radius_m"), value: 0.5, type: "float64" }]);
+    stub.getCalls[8]?.resolve([{ name: nameOf("final_arrival_radius_m"), value: 0.6, type: "float64" }]);
+    [9, 10, 11].forEach((index) => stub.getCalls[index]?.resolve([]));
     await flush();
     vi.setSystemTime(1_008_000);
     const secondPending = session.readNow(); // 止まっている要求は重ねて送らず、ほかは送る
@@ -140,8 +144,10 @@ describe("読み直し", () => {
     expect(session.readings.get(nameOf("inflation_radius_m"))).toEqual({ value: 0.5, readAtMs: 1_004_000 });
     expect(session.readings.get(nameOf("final_arrival_radius_m"))?.value).toBe(0.6);
     expect(session.readings.get(nameOf("w_max"))?.readAtMs).toBe(1_000_000); // 止まっているノードは古いまま
-    expect(stub.getCalls.slice(8).map((call) => call.names[0]?.split(".")[0])).toEqual(["/obstacle_monitor", "/lightnav_mission", "/obstacle_monitor"]);
-    stub.getCalls[5]?.resolve([]);
+    expect(stub.getCalls.slice(12).map((call) => call.names[0]?.split(".")[0])).toEqual([
+      "/obstacle_monitor", "/lightnav_mission", "/obstacle_monitor", "/controller_node", "/controller_node",
+    ]);
+    stub.getCalls[7]?.resolve([]);
     await pending;
     void secondPending;
   });
@@ -152,7 +158,7 @@ describe("読み直し", () => {
     const session = new LightnavTuningSession(stub.client, () => undefined);
     void session.readNow();
     await session.readNow();
-    expect(stub.getCalls).toHaveLength(4);
+    expect(stub.getCalls).toHaveLength(6);
     stub.getCalls.forEach((call) => {
       call.resolve([]);
     });
@@ -163,7 +169,7 @@ describe("読み直し", () => {
     await session.readNow();
 
     // Assert
-    expect(stub.getCalls).toHaveLength(4);
+    expect(stub.getCalls).toHaveLength(6);
   });
 
   test("適用の間に始まった読み直しの古い返事で、今の値を上書きしない", async () => {
@@ -176,10 +182,9 @@ describe("読み直し", () => {
     // Act
     stub.setCalls[0]?.resolve([{ name: nameOf("w_max"), value: 0.5, type: "float64" }]);
     await pendingApply;
-    stub.getCalls[4]?.resolve([]);
-    stub.getCalls[5]?.resolve([{ name: nameOf("w_max"), value: 0.4, type: "float64" }]);
     stub.getCalls[6]?.resolve([]);
-    stub.getCalls[7]?.resolve([]);
+    stub.getCalls[7]?.resolve([{ name: nameOf("w_max"), value: 0.4, type: "float64" }]);
+    [8, 9, 10, 11].forEach((index) => stub.getCalls[index]?.resolve([]));
     await pendingRead;
 
     // Assert
@@ -228,7 +233,7 @@ describe("適用", () => {
     // Assert
     expect(outcome.acceptedParameterNames).toEqual([]);
     expect(session.readings.get(nameOf("w_max"))).toEqual({ value: 0.4, readAtMs: 1_000_000 });
-    expect(stub.getCalls).toHaveLength(8); // 最初の 4 つと、すぐの読み直し 4 つ
+    expect(stub.getCalls).toHaveLength(12); // 最初の 6 つと、すぐの読み直し 6 つ
   });
 
   test("応答がない・接続が切れたときは、受け付けたことにしない", async () => {
@@ -261,7 +266,7 @@ describe("適用", () => {
     expect(outcome.isError).toBe(true);
     expect(outcome.messages[0]).toContain("ロボット側では反映された可能性があります");
     expect(outcome.messages[0]).toContain("読み直した今の値を確認してください");
-    expect(stub.getCalls).toHaveLength(8); // 自動で読み直している
+    expect(stub.getCalls).toHaveLength(12); // 自動で読み直している
   });
 
   test("書き込み用の接続が無い（閲覧先を変えている）ときは、送れない", async () => {

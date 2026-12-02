@@ -182,10 +182,18 @@ lightnav_sim と書き込み用 bridge を起動し、点群を購読したま�
 | obstacle_monitor | `memory_max_age_s`（観測中のセルの記憶を整理する時間） | 小数 | 大きくする方向だけ |
 | obstacle_monitor | `memory_unobserved_max_age_s`（死角の障害物を忘れるまでの時間） | 小数 | 大きくする方向だけ。lightnav の新しい版にだけある（無ければ「読めていません」） |
 | obstacle_monitor | `memory_max_range_m`（記憶を保つ最大の距離） | 小数 | 変えられない（表示だけ） |
+| obstacle_monitor | `stop_zone_x_m` `stop_zone_y_half_m`（止まる範囲の前方の長さ・横の半幅） | 小数 | 大きくする方向だけ（0 も可。`slow_zone` 以下にする） |
+| obstacle_monitor | `slow_zone_x_m` `slow_zone_y_half_m`（減速する範囲の前方の長さ・横の半幅） | 小数 | 大きくする方向だけ（0 も可。`stop_zone` 以上にする） |
+| controller_node | `v_max`（経路をたどるときの最大の速さ。画面の上限は safety_gate の `v_max` の 0.8 m/s） | 小数 | どちらにも（`v_slow` 以上にする） |
 | controller_node | `arc_length_m`（避ける線の長さ） | 小数 | 大きくする方向だけ |
 | controller_node | `arc_candidate_count`（避ける線の本数） | 整数 | どちらにも |
 | controller_node | `v_avoid`（避けているときの速さ） | 小数 | どちらにも |
 | controller_node | `w_max`（旋回の最大の速さ） | 小数 | どちらにも |
+| controller_node | `local_plan_enabled`（局所経路を入れるか） | 真偽値 | 変えられない（表示だけ。画面では「有効 / 無効」）。lightnav の PR #118（局所経路）の版にだけある |
+| controller_node | `local_goal_distance_m`（局所経路の目標までの距離） | 小数 | どちらにも。PR #118 の版にだけある |
+| controller_node | `local_plan_min_clearance_m`（局所経路が空ける最小の距離） | 小数 | 大きくする方向だけ（0 も可）。PR #118 の版にだけある |
+| controller_node | `local_plan_full_speed_clearance_m`（全速に戻る障害物からの距離） | 小数 | 大きくする方向だけ。PR #118 の版にだけある |
+| controller_node | `local_plan_speed_check_m`（速さを決めるために先を見る距離） | 小数 | どちらにも。PR #118 の版にだけある |
 | lightnav_mission | `default_arrival_radius_m`（途中の waypoint の到達半径） | 小数 | どちらにも |
 | lightnav_mission | `final_arrival_radius_m`（最後の waypoint の到達半径） | 小数 | どちらにも |
 
@@ -193,13 +201,37 @@ lightnav_sim と書き込み用 bridge を起動し、点群を購読したま�
 
 - **「大きくする方向だけ」の基準は、ノードが起動したときの値です。ビューアからは読めません。** 一度大きくしたあと、起動時の値まで戻すのは通ります。起動時の値より小さい値はロボットが拒みます。画面は「今の値より小さい」というだけでは止めません（止めると、起動時の値へ戻す操作まで塞ぐため）。確認の画面に注意を出します。
 - **拒まれた理由（`SetParametersResult` の `reason`）は、ビューアには届きません。** foxglove_bridge は set の結果を捨て、読み直した今の値だけを返します。画面には「受け付けませんでした」、今の値、その項目の制約、「理由はロボット側のログにあります」を出します。
-- **変えた値は保存されません。ロボット側を起動し直すと、設定ファイルの値に戻ります。** 画面にも確認の画面にも書いています。ずっと変えたいときは、設定ファイルを PR で変えます。選んだ値も変えた値も、ブラウザには覚えません。
+- **この区画で変えた値は保存されません。ロボット側を起動し直すと、設定ファイルの値に戻ります。** 画面にも確認の画面にも書いています。設定ファイルに残すときは、次の「走行の設定を設定ファイルに保存」を使います。選んだ値も変えた値も、ブラウザには覚えません。
+- 版によって無い名前（`memory_unobserved_max_age_s`、局所経路の項目）は、一緒に入った組ごとに 1 つの要求で読みます（局所経路は 2 組）。組の名前が 1 つでも無い版では、その組は「読めていません」のままです。
 - **画面のスイッチと画面の範囲は防護ではありません。** 範囲と方向を最後に守るのは、ロボット側のノードです。画面の範囲は打ち間違いを防ぐためのもので、項目ごとに決めています。
 - 小数には必ず `type: "float64"` を付けて送り、整数（`arc_candidate_count`）には付けません（型が合わないと、ノードが拒みます）。
 - **書き込みが時間切れになったときは、「応答がありません。ロボット側では反映された可能性があります」と出し、自動で読み直します。** 読み直した今の値を確認してください。
 - **`w_max` と `v_avoid` の実際の指令は、safety_gate の上限（ceiling）で頭打ちになります。** 画面の上限は、その上限に合わせています（`w_max` 0.6 rad/s、`v_avoid` 0.8 m/s。X13 の safety_gate の値で、仮の決定です）。確認の画面にも注意を出します。
 - 到達半径は、waypoint ごとに半径が決まっていれば、そちらが優先されます。`w_max` は、避けるときだけでなく、経路をたどるときの旋回にも効きます。
 - 閲覧先を `?ws=` で変えているときは、書き込み用の接続が無いので、この画面は使えません。
+
+### 走行の設定を設定ファイルに保存（パラメータのタブ）
+
+実行時の変更は nav を起動し直すと消え、「大きくする方向だけ」の値は実行時には小さくできません。この区画は、ロボット PC の lightnav の設定ファイル（`~/lightnav/config/robot.yaml`、コンテナの `/config/robot.yaml`）そのものを、service-manager 経由で書き換えます（Issue #27）。
+
+1. 上部バーの「書き込み」のスイッチを有効にします（既定は無効。ページを開き直すと無効に戻ります）。
+2. 開くとファイルを読み、項目ごとに「設定ファイルの値」を出します。書かれていない項目は空欄で、「ノードの既定値で動きます」と出ます。入力欄に値を入れて「設定ファイルに保存」を押します。
+3. 確認の画面に「変更前（ファイルの値）→ 変更後」の一覧と注意が出ます。安全に関わる値（実行時には小さくできない値）を小さくするときは、その旨が出ます。「保存する」で送ります。Enter キーでは送りません。
+4. 書く前に、元のファイルを `robot.yaml.bak-<UTC 日時>-viewer`（同じ秒に 2 回保存したときは `-2` を付けます）として同じ場所に写します。画面は、写しの名前と、書いた差分（unified diff）を出します。
+5. 保存しても、動いているロボットにはまだ反映されません。「nav を起動し直して反映」を押すと、確認の画面（**ロボットが止まる・実行中の mission が切れる**と書いてあります）を経て `docker compose restart nav` を行います。nav が止まっているときは 409 で断ります（先に「サービス」のタブで起動してください）。
+
+保存できる項目は、実行時に変えられる項目（上の表の「表示だけ」を除く）と同じです。許可リストは `service-manager/nav_config_items.json`（名前・型・範囲・小数の桁数）で、画面の項目の表（`src/control/lightnavTuning.ts`）とずれていないことを `test/navConfig.test.ts` が確かめます。safety_gate の `v_max_ceiling` `w_max_ceiling`、`local_plan_enabled`、`memory_max_range_m` などは書けません。
+
+- **service-manager が守ること。** ブラウザは、ノード名・名前・値だけを送ります（パスは送れません）。書くファイルは `LIGHTNAV_DIR/config/robot.yaml` に固定で、シンボリックリンクは断ります。型・範囲を検査し（小数は小数点付きで書きます。`1` と書くとノードが整数として読んで型が合いません）、小数の桁数を超える値は断ります。
+- **順序の制約も保存の前に調べます。** ファイルの値はノードの実行時の検査を通らず、起動時の値になります。`stop_zone` が `slow_zone` より大きい、`v_max` が `v_slow` より小さい、のように、ノードが configure を拒む組になる保存は 400 で断ります（ファイルに無い値は、ノードのコードの既定値（`stop_zone_x_m` 1.0、`stop_zone_y_half_m` 0.4、`slow_zone_x_m` 2.5、`slow_zone_y_half_m` 0.6、`v_min` 0.1、`v_slow` 0.25）で比べます）。
+- **書き方は行単位の置き換え・追記です。** YAML を読み込んで書き出さないので、コメント・空行・キーの順序は変わりません。値の後ろの行末コメントも残ります。キーが無ければノードの `ros__parameters` の最後に足し、ノードの節が無ければファイルの最後に足します。タブの字下げ、`{}` の書き方、アンカー、同じキーの重複、数でない値、`---` は、推測せずに 409 で断ります。ruamel.yaml などの新しい依存は入れていません。
+- **同じ inode のまま書き換えます。** nav のコンテナは `robot.yaml` を 1 ファイルでマウントしていて、置き換えると inode がずれます。持ち主も保たれます（バックアップも同じ持ち主・権限にします）。書いたあとに読み直し、書いたとおりでなければ、元の内容に戻して 502 を返します。
+- **競合を検出します。** 読み取りの応答の `sha256` を保存の要求に添えます。読んだあとにファイルが変わっていれば 409 で断ります（手で編集した直後など）。保存は、ほかのサービス操作と同じ操作のロックの中で行います。
+- **バックアップは消しません。** `robot.yaml.bak-*-viewer` は残り続けます（整理は手で）。
+- **service-manager の compose.yaml は、`LIGHTNAV_DIR/config` だけを書き込み可でマウントします**（元のファイルの写しを作るため。ほかは今までどおり読み取り専用）。ロボット PC の service-manager のイメージを作り直して（`nav_config.py` と `nav_config_items.json` が入ります）、`docker compose up -d` し直してください。古い service-manager では、読み取りが 404 になり、この区画は「設定ファイルを読めていません」と出て使えません。マウントが読み取り専用のままなら、保存は 409（読み取り専用）で断ります。
+- **⚠ lightweight-nav-stack の `scripts/deploy.sh` は、ロボット上の `config/robot.yaml` がリポジトリの `docker/config/robot.yaml` と違うと、差分を出して止まります**（現地の変更を PR に戻すため）。画面から保存すると、次の deploy は必ず止まります。ずっと使う値は、同じ値をリポジトリの `docker/config/robot.yaml` に PR で入れてから deploy してください。
+- 対象は nav が読む `robot.yaml` だけです。localization も同じ `robot.yaml` を読みますが、localization の反映（起動し直し）はこの区画にはありません（「サービス」のタブで停止・起動します）。`localization_indoor.yaml` などは書きません。
+- 閲覧先を `?ws=` で変えているときは、別のロボットを見ているので、この区画は使えません。
 
 ### サービス管理
 
@@ -243,6 +275,8 @@ lightnav_sim と書き込み用 bridge を起動し、点群を購読したま�
 - 停止の 1 回の要求の中で待たず、保存を別の要求（バックグラウンド）にしているのは、nginx の読み取りの制限（180 秒）より保存が長くなりうるためです。保存の間も、ほかのサービスの操作は待たされません（サーバは、保存の呼び出しの間、操作のロックを持ちません。画面も、塞ぐのは localization の行だけで、drive・nav などの操作と 2 秒ごとの状態の更新は続きます。保存の進行は localization の行に出ます）。
 - 保存の状態は service-manager のメモリにだけあります（service-manager を再起動すると消えます）。localization を起動・停止すると消えます。ページを開き直しても、保存中なら進行が出ます。
 - 保存を始められるのは、動いていて、モードが `mapping` と分かる localization だけです（手で起動してモードが不明なものは、409 で断ります）。
+
+nav の API（nginx の `/api/services` の先）: `GET /services/nav/config` は、許可リストの項目がファイルに設定している値（`values`: ノード名 → 名前 → 数、書かれていなければ `null`）、読んだファイルの `sha256`、編集できない書き方の項目（`unreadable`）、書き込めるか（`writable`）を返します。`POST /services/nav/config` は本文 `{"base_sha256": "<GET の sha256>", "changes": [{"node": "...", "name": "...", "value": <数>}]}`（`Content-Type: application/json`、4096 バイトまで。400: 許可リスト・範囲・順序・桁数の違反、409: ファイルが読んだあとに変わった・編集できない書き方・読み取り専用・ファイルが無い）で、`{"ok": true, "backup": "<写しの名前>", "sha256": "<新しいハッシュ>", "diff": "<unified diff>", "changes": [{"node", "name", "before", "after"}]}` を返します。`POST /services/nav/restart`（本文なし）は `docker compose restart nav` を行い、nav が止まっていれば 409 です。
 
 API（nginx の `/api/services` の先）: `POST /services/localization/start` は本文に `{"mode": "<識別子>", "params": "<識別子>"}`（`Content-Type: application/json`、`mode` と `params` の 2 つだけ）が必須です。`POST /services/localization/stop` の本文は任意で、付けるときは `{"without_loop_closure": true | false}`（`Content-Type: application/json`、この 1 つだけ）です。他のサービスの操作は本文を付けません。`GET /services` の localization には `mode` と `params`（動いていないときは `null`）が付きます。`POST /services/localization/save_map`（本文なし）は、保存をバックグラウンドで始めて 202 を返します（動いていない・`mapping` でない・保存中は 409）。結果は `GET /services` の localization の `save_map`（`state`: `idle` / `running` / `succeeded` / `failed`、`message`、`loop_closures`（`"off"`、本数の文字列、不明は `null`）、`elapsed_seconds`）で読みます。**`mapping` で動いている localization への `POST /services/localization/stop` は、直近の `save_map` が成功していなければ 409 で断ります**（本文の `error` に理由。保存中、保存が済んでいない、直近が失敗、のどれか）。直近の `save_map` が失敗・時間切れのときだけ、`{"without_loop_closure": true}` で止められます（ループ閉じ込みなしの保存になります）。保存を呼ぶ前や保存中は、このフラグがあっても 409 です。`localization` モードやモードが不明な localization、動いていない localization の停止は、これまでどおり本文なしで止まります。`save_map` の `timed_out` は、待つ上限を超えたときに `true` です。保存したあとに localization が外から（ターミナルなどで）起動し直されたときは、そのコンテナの結果ではないので、保存の状態は `idle` に戻ります。以前の `localization_mapping` と `localization_localization` は無くなりました（ビューアの画面と service_manager を同じ版にしてください）。
 

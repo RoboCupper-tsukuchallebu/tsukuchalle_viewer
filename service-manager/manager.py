@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import stat
 import subprocess
 import threading
 import time
@@ -14,8 +15,18 @@ from pathlib import Path
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
+import nav_config
+
 IDS = {"drive", "teleop", "joy", "mux", "nav", "localization", "bag_record"}
 LOCALIZATION_ID = "localization"
+NAV_ID = "nav"
+# The one file the viewer can write: robot.yaml of lightnav, in the config directory of LIGHTNAV_DIR (docker/compose.yaml mounts it into the nav
+# container as /config/robot.yaml). The browser never sends a path. Only the parameters of nav_config_items.json can be changed.
+NAV_CONFIG_DIRECTORY = "config"
+NAV_CONFIG_FILE = "robot.yaml"
+MAXIMUM_NAV_CONFIG_BYTES = 1024 * 1024
+MAXIMUM_NAV_CONFIG_BODY_BYTES = 4096
+MAXIMUM_BACKUP_NAME_ATTEMPTS = 100
 # The browser never sends a path or an environment value. It sends one of these identifiers and the
 # manager converts it here, so the file the container reads is always one of the fixed ones below.
 # The files are mounted into the lightnav container by its compose.yaml (and compose.override.yaml on the robot PC).
@@ -260,6 +271,7 @@ class Manager:
         self.config = config
         self.environ = environ
         self.save_map_job = SaveMapJob()
+        self.nav_config_items = nav_config.load_items()
         for name in ("DRIVERS_DIR", "LIGHTNAV_DIR", "BAGS_DIR"):
             value = environ.get(name, "")
             if not value or not os.path.isabs(value) or not os.path.isdir(value):
@@ -281,6 +293,12 @@ class Manager:
         item = self.config[key]
         if (selection is not None) != (key == LOCALIZATION_ID and action == "start"):
             raise InvalidRequestError("selection is required for localization start only")
+        if action == "restart":
+            # `up -d` on a running container changes nothing, so reading robot.yaml again needs a real restart. Only nav, only while it runs.
+            if key != NAV_ID:
+                raise InvalidRequestError("restart is for nav only")
+            if not self.status(key)["running"]:
+                raise ConflictError("nav is not running: start it instead")
         # "up -d" on a running container would recreate it with the new settings, which stops a mapping run without asking.
         if selection is not None and self.status(key)["running"]:
             raise ConflictError("stop localization first")
@@ -302,7 +320,7 @@ class Manager:
                 stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
                 run(self.compose(item) + ["run", "-d", "--no-deps", "--name", "bag-rec", "-v", self.environ["BAGS_DIR"] + ":/bags", item["service"], "ros2", "bag", "record", "-o", "/bags/" + stamp, *TOPICS], environment=environment)
         else:
-            arguments = ["up", "-d", "--no-deps", item["service"]] if action == "start" else ["stop", item["service"]]
+            arguments = {"start": ["up", "-d", "--no-deps", item["service"]], "stop": ["stop", item["service"]], "restart": ["restart", item["service"]]}[action]
             run(self.compose(item) + arguments, environment=environment)
         if key == LOCALIZATION_ID:
             # The container is new after a start and gone after a stop, so a result of the old one no longer applies.
@@ -381,6 +399,95 @@ class Manager:
             return SaveMapResult(is_success=False, message=f"save_map call failed (exit code {error.returncode})")
         return parse_save_map_output(completed.stdout)
 
+    def nav_config_path(self):
+        return Path(self.environ["LIGHTNAV_DIR"]) / NAV_CONFIG_DIRECTORY / NAV_CONFIG_FILE
+
+    def read_nav_config_file(self):
+        """Return (bytes, stat result) of robot.yaml. A symbolic link, a missing file and anything but a regular file are refused."""
+        try:
+            descriptor = os.open(self.nav_config_path(), os.O_RDONLY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            raise ConflictError("robot.yaml was not found") from None
+        except OSError:
+            raise ConflictError("robot.yaml cannot be opened") from None
+        with os.fdopen(descriptor, "rb") as file:
+            info = os.fstat(file.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MAXIMUM_NAV_CONFIG_BYTES:
+                raise ConflictError("robot.yaml is not a regular file of a usual size")
+            return file.read(), info
+
+    @staticmethod
+    def decode_nav_config(data):
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ConflictError("robot.yaml is not UTF-8") from None
+
+    def read_nav_config(self):
+        """The values the file sets for the allowlist (None when it does not set one), and the hash the save has to quote."""
+        data, _ = self.read_nav_config_file()
+        values, unreadable = nav_config.read_values(self.decode_nav_config(data), self.nav_config_items)
+        path = self.nav_config_path()
+        is_writable = os.access(path, os.W_OK) and os.access(path.parent, os.W_OK)
+        return {"sha256": nav_config.sha256_of(data), "values": values, "unreadable": unreadable, "writable": is_writable}
+
+    def save_nav_config(self, body):
+        """Write the allowlisted parameters into robot.yaml, after copying the file. Return the diff. Call with ACTION_LOCK held."""
+        request = nav_config.parse_save_request(body, self.nav_config_items)
+        data, info = self.read_nav_config_file()
+        if nav_config.sha256_of(data) != request.base_sha256:
+            raise ConflictError("robot.yaml changed after it was read: read it again")
+        text = self.decode_nav_config(data)
+        new_text, applied = nav_config.apply_changes(text, request.changes)
+        if new_text == text:
+            raise InvalidRequestError("no changes")
+        path = self.nav_config_path()
+        if not (os.access(path, os.W_OK) and os.access(path.parent, os.W_OK)):
+            raise ConflictError("robot.yaml is mounted read-only for the service manager")
+        backup_name = self.write_backup(path, data, info)
+        new_data = new_text.encode("utf-8")
+        # In place (the same inode): the nav container mounts this single file, and the owner stays the robot PC user.
+        self.overwrite_in_place(path, new_data)
+        if self.read_nav_config_file()[0] != new_data:
+            self.overwrite_in_place(path, data)
+            raise OSError("robot.yaml did not read back as written; the original was restored")
+        logging.info("nav config saved: %s", ", ".join(f"{change.item.node}.{change.item.name}" for change in applied))
+        return {
+            "ok": True, "backup": backup_name, "sha256": nav_config.sha256_of(new_data), "diff": nav_config.make_diff(text, new_text),
+            "changes": [{"node": change.item.node, "name": change.item.name, "before": change.before, "after": change.after} for change in applied],
+        }
+
+    @staticmethod
+    def write_backup(path, data, info):
+        """Copy the original next to it as robot.yaml.bak-<UTC time>-viewer (a number is added when saved twice in a second). Return the name."""
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        for attempt in range(1, MAXIMUM_BACKUP_NAME_ATTEMPTS + 1):
+            name = f"{NAV_CONFIG_FILE}.bak-{stamp}{'' if attempt == 1 else f'-{attempt}'}-viewer"
+            try:
+                descriptor = os.open(path.with_name(name), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, stat.S_IMODE(info.st_mode))
+            except FileExistsError:
+                continue
+            with os.fdopen(descriptor, "wb") as file:
+                file.write(data)
+                file.flush()
+                os.fsync(file.fileno())
+                try:
+                    os.fchown(file.fileno(), info.st_uid, info.st_gid)
+                    os.fchmod(file.fileno(), stat.S_IMODE(info.st_mode))
+                except OSError:
+                    logging.warning("could not copy the owner of robot.yaml to its backup")
+            return name
+        raise OSError("no free name for the backup of robot.yaml")
+
+    @staticmethod
+    def overwrite_in_place(path, data):
+        descriptor = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+        with os.fdopen(descriptor, "r+b") as file:
+            file.write(data)
+            file.truncate(len(data))
+            file.flush()
+            os.fsync(file.fileno())
+
     def status(self, key):
         item = self.config[key]
         if item.get("bag"):
@@ -424,11 +531,11 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def read_request_body(self):
+    def read_request_body(self, maximum_bytes=MAXIMUM_REQUEST_BODY_BYTES):
         if self.headers.get("Content-Type") != "application/json" or self.headers.get("Transfer-Encoding"):
             raise InvalidRequestError("body must be application/json with a length")
         length_text = self.headers.get("Content-Length", "")
-        if not length_text.isascii() or not length_text.isdecimal() or not 0 < int(length_text) <= MAXIMUM_REQUEST_BODY_BYTES:
+        if not length_text.isascii() or not length_text.isdecimal() or not 0 < int(length_text) <= maximum_bytes:
             raise InvalidRequestError("invalid body length")
         return self.rfile.read(int(length_text))
 
@@ -448,7 +555,11 @@ class Handler(BaseHTTPRequestHandler):
                 logging.exception("status failed")
                 self.respond(502, {"error": "status failed"})
             return
+        if parts == ["services", NAV_ID, "config"]:
+            self.handle_nav_config(); return
         allowed_actions = ("start", "stop", "save_map") if len(parts) > 1 and parts[1] == LOCALIZATION_ID else ("start", "stop")
+        if len(parts) > 1 and parts[1] == NAV_ID:
+            allowed_actions = ("start", "stop", "restart")
         if len(parts) != 3 or parts[0] != "services" or parts[1] not in self.manager.config or parts[2] not in allowed_actions:
             self.respond(404, {"error": "not found"}); return
         if self.command != "POST":
@@ -487,6 +598,29 @@ class Handler(BaseHTTPRequestHandler):
         except (subprocess.SubprocessError, OSError, ValueError, KeyError):
             logging.exception("action %s %s failed", parts[1], parts[2])
             self.respond(502, {"error": "action failed"})
+
+    def handle_nav_config(self):
+        """GET reads the values of robot.yaml, POST writes the allowlisted ones. Both stay inside ACTION_LOCK so they never see a half-written file."""
+        try:
+            if self.command == "GET":
+                if self.headers.get("Content-Length", "0") != "0" or self.headers.get("Transfer-Encoding"):
+                    raise InvalidRequestError("body not allowed")
+                with ACTION_LOCK:
+                    result = self.manager.read_nav_config()
+            elif self.command == "POST":
+                body = self.read_request_body(MAXIMUM_NAV_CONFIG_BODY_BYTES)
+                with ACTION_LOCK:
+                    result = self.manager.save_nav_config(body)
+            else:
+                self.respond(405, {"error": "method not allowed"}); return
+        except (InvalidRequestError, nav_config.NavConfigRequestError) as error:
+            self.respond(400, {"error": str(error)}); return
+        except (ConflictError, nav_config.NavConfigFileError) as error:
+            self.respond(409, {"error": str(error)}); return
+        except (subprocess.SubprocessError, OSError, ValueError, KeyError):
+            logging.exception("nav config %s failed", self.command)
+            self.respond(502, {"error": "nav config failed"}); return
+        self.respond(200, result)
 
     def send_error(self, code, message=None, explain=None):
         if code == 501:

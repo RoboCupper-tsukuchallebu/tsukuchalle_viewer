@@ -79,7 +79,7 @@ export function mountLightnavTuningSection(container: HTMLElement, context: Pane
     createElement(
       "p",
       undefined,
-      "障害物を避ける幅・避ける線・死角と記憶・waypoint の到達半径を、走行中に変えます。ここで変えた値は保存されません。ロボット側を起動し直すと、設定ファイルの値に戻ります。",
+      "障害物の判定の範囲・避ける線・速さ・死角と記憶・waypoint の到達半径を、走行中に変えます。ここで変えた値は設定ファイルには保存されません。ロボット側を起動し直すと、設定ファイルの値に戻ります。設定ファイルに保存するときは、下の「走行の設定を設定ファイルに保存」を使います。",
     ),
   );
 

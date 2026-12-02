@@ -20,7 +20,8 @@ export type TuningItem = {
   readonly unit: string;
   /** 短い説明（日本語）。 */
   readonly description: string;
-  readonly valueType: "double" | "integer";
+  /** boolean は表示だけの項目（読み取りでは 1 / 0 の数にして持つ）。 */
+  readonly valueType: "double" | "integer" | "boolean";
   readonly direction: TuningDirection;
   /** 画面で確かめる範囲（防護ではない。無駄な要求と打ち間違いを防ぐため）。本当の制限はロボット側。 */
   readonly minimum: number;
@@ -31,6 +32,11 @@ export type TuningItem = {
   readonly fractionDigits: number;
   /** true なら、ロボットの版によっては無い名前（読めなければ「この版には無い」と出す）。 */
   readonly isOptionalOnRobot: boolean;
+  /**
+   * 同じ版で一緒に入った、版によって無い名前の組（同じ名前を入れる）。組は 1 つの要求で読む（要求の数を減らす）。
+   * 組の名前が 1 つでも無い版では、組の値は読めない（「読めていません」のまま）。組が無ければ 1 つずつ読む。
+   */
+  readonly optionalReadGroup?: string;
   /** true なら、controller の出力は safety_gate の上限（ceiling）で頭打ちになる。画面の上限は、その上限に合わせる。 */
   readonly isCappedBySafetyGate?: boolean;
   /** 値がこの方向に変わるとき、確認の画面に出す注意。 */
@@ -45,8 +51,8 @@ export const tuningNodeLabels: Record<TuningNode, string> = {
 
 export const tuningNodes: readonly TuningNode[] = ["obstacle_monitor", "controller_node", "lightnav_mission"];
 
-type TuningItemSource = Omit<TuningItem, "parameterName" | "isOptionalOnRobot" | "isZeroAllowed" | "valueType" | "riskyChange" | "isCappedBySafetyGate"> &
-  Partial<Pick<TuningItem, "isOptionalOnRobot" | "isZeroAllowed" | "valueType" | "riskyChange" | "isCappedBySafetyGate">>;
+type TuningItemSource = Omit<TuningItem, "parameterName" | "isOptionalOnRobot" | "isZeroAllowed" | "valueType" | "riskyChange" | "isCappedBySafetyGate" | "optionalReadGroup"> &
+  Partial<Pick<TuningItem, "isOptionalOnRobot" | "isZeroAllowed" | "valueType" | "riskyChange" | "isCappedBySafetyGate" | "optionalReadGroup">>;
 
 function defineItem(source: TuningItemSource): TuningItem {
   return {
@@ -133,6 +139,76 @@ export const tuningItems: readonly TuningItem[] = [
     fractionDigits: 2,
   }),
   defineItem({
+    node: "obstacle_monitor",
+    shortName: "stop_zone_x_m",
+    label: "止まる範囲の前方の長さ",
+    unit: "m",
+    description: "base_footprint から前へこの長さの中に障害物があると、止まります。slow_zone_x_m 以下にします。",
+    direction: "increase-only",
+    minimum: 0,
+    maximum: 5,
+    isZeroAllowed: true,
+    step: 0.05,
+    fractionDigits: 2,
+    riskyChange: smallerIsLessSafe("止まる範囲が短くなります。障害物の近くまで止まらずに進みます。"),
+  }),
+  defineItem({
+    node: "obstacle_monitor",
+    shortName: "stop_zone_y_half_m",
+    label: "止まる範囲の横の半幅",
+    unit: "m",
+    description: "止まる範囲の左右の半分の幅です。slow_zone_y_half_m 以下にします。",
+    direction: "increase-only",
+    minimum: 0,
+    maximum: 3,
+    isZeroAllowed: true,
+    step: 0.05,
+    fractionDigits: 2,
+    riskyChange: smallerIsLessSafe("止まる範囲が狭くなります。横の障害物で止まりにくくなります。"),
+  }),
+  defineItem({
+    node: "obstacle_monitor",
+    shortName: "slow_zone_x_m",
+    label: "減速する範囲の前方の長さ",
+    unit: "m",
+    description: "前へこの長さの中に障害物があると、減速します。stop_zone_x_m 以上にします。",
+    direction: "increase-only",
+    minimum: 0,
+    maximum: 5,
+    isZeroAllowed: true,
+    step: 0.05,
+    fractionDigits: 2,
+    riskyChange: smallerIsLessSafe("減速する範囲が短くなります。障害物の近くまで減速しません。"),
+  }),
+  defineItem({
+    node: "obstacle_monitor",
+    shortName: "slow_zone_y_half_m",
+    label: "減速する範囲の横の半幅",
+    unit: "m",
+    description: "減速する範囲の左右の半分の幅です。stop_zone_y_half_m 以上にします。",
+    direction: "increase-only",
+    minimum: 0,
+    maximum: 3,
+    isZeroAllowed: true,
+    step: 0.05,
+    fractionDigits: 2,
+    riskyChange: smallerIsLessSafe("減速する範囲が狭くなります。横の障害物で減速しにくくなります。"),
+  }),
+  defineItem({
+    node: "controller_node",
+    shortName: "v_max",
+    label: "経路をたどるときの最大の速さ",
+    unit: "m/s",
+    description: "自動走行の直進の最大です。実際の指令は safety_gate の上限で頭打ちになります。v_slow 以上にします。",
+    direction: "both",
+    isCappedBySafetyGate: true,
+    minimum: 0,
+    maximum: 0.8,
+    step: 0.05,
+    fractionDigits: 2,
+    riskyChange: { direction: "increase", warning: "自動走行の最大の速さが上がります。" },
+  }),
+  defineItem({
     node: "controller_node",
     shortName: "arc_length_m",
     label: "避ける線の長さ",
@@ -187,6 +263,82 @@ export const tuningItems: readonly TuningItem[] = [
     riskyChange: { direction: "increase", warning: "旋回が速くなります。" },
   }),
   defineItem({
+    node: "controller_node",
+    shortName: "local_plan_enabled",
+    label: "局所経路（local plan）",
+    unit: "",
+    description: "controller に局所経路の層を入れるかどうかです。実行時には変えられません（表示だけ）。lightnav の新しい版（PR #118）にだけあります。",
+    valueType: "boolean",
+    direction: "read-only",
+    minimum: 0,
+    maximum: 1,
+    isZeroAllowed: true,
+    step: 1,
+    fractionDigits: 0,
+    isOptionalOnRobot: true,
+    optionalReadGroup: "local-plan-base",
+  }),
+  defineItem({
+    node: "controller_node",
+    shortName: "local_goal_distance_m",
+    label: "局所経路の目標までの距離",
+    unit: "m",
+    description: "経路の先、この距離にある点を局所経路の目標にします。lightnav の新しい版（PR #118）にだけあります。",
+    direction: "both",
+    minimum: 0,
+    maximum: 10,
+    step: 0.1,
+    fractionDigits: 2,
+    isOptionalOnRobot: true,
+    optionalReadGroup: "local-plan-base",
+  }),
+  defineItem({
+    node: "controller_node",
+    shortName: "local_plan_min_clearance_m",
+    label: "局所経路が障害物から空ける最小の距離",
+    unit: "m",
+    description: "局所経路は、障害物からこの距離より近い所を通りません。lightnav の新しい版（PR #118）にだけあります。",
+    direction: "increase-only",
+    minimum: 0,
+    maximum: 2,
+    isZeroAllowed: true,
+    step: 0.05,
+    fractionDigits: 2,
+    isOptionalOnRobot: true,
+    optionalReadGroup: "local-plan-base",
+    riskyChange: smallerIsLessSafe("障害物の近くを通りやすくなります。"),
+  }),
+  defineItem({
+    node: "controller_node",
+    shortName: "local_plan_full_speed_clearance_m",
+    label: "局所経路で全速に戻る障害物からの距離",
+    unit: "m",
+    description: "障害物までの余裕がこの距離以上なら v_max で走ります。それより近いと、避けるときの速さ（v_avoid）に向けて落とします。lightnav の新しい版（PR #118）にだけあります。",
+    direction: "increase-only",
+    minimum: 0,
+    maximum: 5,
+    step: 0.05,
+    fractionDigits: 2,
+    isOptionalOnRobot: true,
+    optionalReadGroup: "local-plan-speed",
+    riskyChange: smallerIsLessSafe("障害物の近くで速さを落とし始める距離が短くなります。近くまで速く走ります。"),
+  }),
+  defineItem({
+    node: "controller_node",
+    shortName: "local_plan_speed_check_m",
+    label: "局所経路の速さを決めるために先を見る距離",
+    unit: "m",
+    description: "経路の先、この距離までの最小の余裕で速さを決めます。lightnav の新しい版（PR #118）にだけあります。",
+    direction: "both",
+    minimum: 0,
+    maximum: 5,
+    step: 0.1,
+    fractionDigits: 2,
+    isOptionalOnRobot: true,
+    optionalReadGroup: "local-plan-speed",
+    riskyChange: smallerIsLessSafe("先を見る距離が短くなります。先の障害物に気づくのが遅れます。"),
+  }),
+  defineItem({
     node: "lightnav_mission",
     shortName: "default_arrival_radius_m",
     label: "waypoint の到達半径（途中の点）",
@@ -220,19 +372,22 @@ export function itemsOfNode(node: TuningNode): TuningItem[] {
 export type TuningReading = { readonly value: number; readonly readAtMs: number };
 export type TuningReadings = ReadonlyMap<string, TuningReading>;
 
-function isReadableNumber(item: TuningItem, value: unknown): value is number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    return false;
+function readNumber(item: TuningItem, value: unknown): number | undefined {
+  if (item.valueType === "boolean") {
+    return typeof value === "boolean" ? Number(value) : undefined;
   }
-  return item.valueType === "double" || Number.isInteger(value);
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return undefined;
+  }
+  return item.valueType === "double" || Number.isInteger(value) ? value : undefined;
 }
 
 /** 返事から、頼んだ項目の値を取り出す。数で読めない値・知らない名前は無視する（全部そろわなくてよい）。 */
 export function parseTuningValues(parameters: readonly Parameter[]): Map<string, number> {
   const values = new Map<string, number>();
   for (const item of tuningItems) {
-    const value = parameters.find((parameter) => parameter.name === item.parameterName)?.value;
-    if (isReadableNumber(item, value)) {
+    const value = readNumber(item, parameters.find((parameter) => parameter.name === item.parameterName)?.value);
+    if (value !== undefined) {
       values.set(item.parameterName, value);
     }
   }
@@ -241,15 +396,19 @@ export function parseTuningValues(parameters: readonly Parameter[]): Map<string,
 
 /**
  * 読み直しで頼む名前の組。ノードごとに別の要求にし、1 つのノードが応答しなくても、ほかのノードの値は使えるようにする。
- * ロボットの版によっては無い名前は、さらに 1 つずつ別に頼む
+ * ロボットの版によっては無い名前は、さらに別に頼む（一緒に入った組は 1 つの要求、組が無ければ 1 つずつ）
  * （名前が 1 つでも無いと、そのノードの返事が空になるおそれがあるため。ほかの名前の値を巻き込まない）。
  */
 export function tuningReadRequests(): string[][] {
   const ordinaryRequests = tuningNodes
     .map((node) => itemsOfNode(node).filter((item) => !item.isOptionalOnRobot).map((item) => item.parameterName))
     .filter((names) => names.length > 0);
-  const optionalRequests = tuningItems.filter((item) => item.isOptionalOnRobot).map((item) => [item.parameterName]);
-  return [...ordinaryRequests, ...optionalRequests];
+  const optionalGroups = new Map<string, string[]>();
+  for (const item of tuningItems.filter((candidate) => candidate.isOptionalOnRobot)) {
+    const groupKey = item.optionalReadGroup ?? item.parameterName;
+    optionalGroups.set(groupKey, [...(optionalGroups.get(groupKey) ?? []), item.parameterName]);
+  }
+  return [...ordinaryRequests, ...optionalGroups.values()];
 }
 
 /** 最後に読めてから staleThresholdMs.status を超えたら古い。一度も読めていなければ古い。 */
@@ -263,6 +422,9 @@ export function roundToItemDigits(item: TuningItem, value: number): number {
 }
 
 export function formatTuningValue(item: TuningItem, value: number): string {
+  if (item.valueType === "boolean") {
+    return value === 0 ? "無効" : "有効";
+  }
   return `${value.toFixed(item.fractionDigits)} ${item.unit}`;
 }
 
