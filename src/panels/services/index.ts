@@ -114,6 +114,8 @@ export function mountPanel(container: HTMLElement, context: PanelContext): () =>
         const status = findSaveMapStatus(await response.json(), localizationId);
         if (status === null) throw new Error();
         failures = 0;
+        // 待つ間に localization が外から止まると idle に戻る。結果ではないので、止めずに知らせる。
+        if (status.state === "idle") return null;
         if (status.state !== "running") return status;
         // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
         if (!state.disposed) message.textContent = describeSaveMapProgress(status);
@@ -131,7 +133,7 @@ export function mountPanel(container: HTMLElement, context: PanelContext): () =>
     if (!start.ok) { message.textContent = "地図の保存を始められません。状態を確認してください。停止はしていません。"; return null; }
     message.textContent = describeSaveMapProgress({ state: "running", message: null, loopClosures: null, elapsedSeconds: 0 });
     const status = await waitForSaveMap();
-    if (status === null) { message.textContent = "保存の状態を取得できません。停止はしていません。サービスの状態を確認してください。"; return null; }
+    if (status === null) { message.textContent = "保存の状態を取得できません（localization が止まった可能性があります）。停止はしていません。サービスの状態を確認してください。"; return null; }
     const outcome = describeSaveMapOutcome(status);
     if (status.state === "succeeded") return `${outcome} `;
     const isStopAnyway = await requestConfirmation({

@@ -368,3 +368,16 @@ test("古い service-manager（save_map が無い）でも、mapping の停止�
   expect(document.querySelector('[data-control="confirm-checkbox"]')).not.toBeNull();
   cleanUp();
 });
+
+test("保存を待つ間に localization が外から止まって idle に戻ったら、失敗の確認は出さず、停止も送らない", async () => {
+  vi.useFakeTimers();
+  const { panel, fetchMock, cleanUp } = mountMappingWithSaveMap([idleSaveMap, idleSaveMap]);
+  await vi.advanceTimersByTimeAsync(100);
+  panel.querySelector("button")?.click();
+  confirmDialog();
+  await vi.advanceTimersByTimeAsync(2100);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/save_map"]);
+  expect(statusText(panel)).toContain("止まった可能性");
+  cleanUp();
+});
