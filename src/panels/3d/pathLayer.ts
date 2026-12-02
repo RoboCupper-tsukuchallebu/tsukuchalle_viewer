@@ -25,8 +25,24 @@ export function extractPathPoints(value: unknown): { frame: string; points: Vect
   return { frame: candidate.header.frame_id, points };
 }
 
-import { BufferGeometry, Line, LineBasicMaterial, type Scene } from "three";
+import { BufferGeometry, Line, LineBasicMaterial, Points, PointsMaterial, type Scene } from "three";
 import { pathLayers, type PathLayerId } from "./layers.ts";
+import { waypointPoseIndices } from "./navigationDebugData.ts";
+
+/** 経路の上の waypoint の印（画面上の大きさ、ピクセル）と色。 */
+const waypointMarkerSizePixels = 10;
+const waypointMarkerColor = 0xff44ff;
+
+/** PathWithId の waypoint_indices が指す点に印を置く。経路の線の子にするので、同じ TF で動く。 */
+function createWaypointMarkers(value: unknown, points: Vector3[]): Points<BufferGeometry, PointsMaterial> | undefined {
+  const indices = waypointPoseIndices(value, points.length);
+  if (indices.length === 0) return undefined;
+  const markerPoints = indices.map((index) => points[index]).filter((point): point is Vector3 => point !== undefined);
+  return new Points(
+    new BufferGeometry().setFromPoints(markerPoints),
+    new PointsMaterial({ color: waypointMarkerColor, size: waypointMarkerSizePixels, sizeAttenuation: false }),
+  );
+}
 
 export function createPathLayer(scene: Scene, report: (key: string, reason: string) => void) {
   const paths = new Map<PathLayerId, { frame: string; line: Line<BufferGeometry, LineBasicMaterial> }>();
@@ -38,6 +54,12 @@ export function createPathLayer(scene: Scene, report: (key: string, reason: stri
     scene.remove(previousLine.line);
     previousLine.line.geometry.dispose();
     previousLine.line.material.dispose();
+    // 子は createWaypointMarkers の印だけ。
+    previousLine.line.children.forEach((child) => {
+      const markers = child as Points<BufferGeometry, PointsMaterial>;
+      markers.geometry.dispose();
+      markers.material.dispose();
+    });
     paths.delete(id);
   }
   return {
@@ -53,6 +75,8 @@ export function createPathLayer(scene: Scene, report: (key: string, reason: stri
         new BufferGeometry().setFromPoints(extracted.points),
         new LineBasicMaterial({ color: pathLayers[id].color }),
       );
+      const markers = createWaypointMarkers(value, extracted.points);
+      if (markers) line.add(markers);
       paths.set(id, { frame: extracted.frame, line });
       scene.add(line);
       report(id, "");

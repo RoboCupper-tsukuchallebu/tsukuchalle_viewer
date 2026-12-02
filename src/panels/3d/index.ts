@@ -1,3 +1,4 @@
+import type { Object3D } from "three";
 import type { MountPanel } from "../../layout/panelContext.ts";
 import { createMarkerController } from "./markerController.ts";
 import { attachClickHandler } from "./clickHandler.ts";
@@ -9,6 +10,8 @@ import { createObstacleLayer } from "./obstacleLayer.ts";
 import { createObstacleController } from "./obstacleController.ts";
 import { setObjectTransform } from "./frameTransform.ts";
 import { createPathLayer } from "./pathLayer.ts";
+import { createNavigationDebugLayer, placementReasons, type Placement } from "./navigationDebugLayer.ts";
+import { createNavigationDebugController } from "./navigationDebugController.ts";
 import { createScene } from "./sceneSetup.ts";
 import { createStatusReporter } from "./statusReporter.ts";
 import { refreshScene } from "./sceneRefresher.ts";
@@ -54,15 +57,10 @@ export const mountPanel: MountPanel = (container, context) => {
   let odometry: Odometry | undefined;
   const obstacles = createObstacleLayer(scene);
   const pathLayer = createPathLayer(scene, report);
+  const navigationDebug = createNavigationDebugLayer(scene);
   const refresh = () => {
-    if (form.obstacle.checked) {
-      const gridAvailable = obstacles.frame && setObjectTransform(obstacles.gridGroup, obstacles.frame, frameSelection.selectedFrame, transformTree);
-      report("obstacleTransform", obstacles.frame && !gridAvailable ? "障害物: grid の TF がありません" : "");
-      const zoneFrame = obstacles.zoneFrame;
-      const zonesAvailable = zoneFrame && setObjectTransform(obstacles.zoneGroup, zoneFrame, frameSelection.selectedFrame, transformTree);
-      if (!zoneFrame) obstacles.zoneGroup.visible = false;
-      report("obstacleZones", zoneFrame && !zonesAvailable ? `障害物: ${zoneFrame} の TF がありません` : "");
-    }
+    if (form.obstacle.checked) placeObstacles();
+    report("navigationTransform", navigationDebug.applyTransforms(transformTree, frameSelection.selectedFrame).join(" / "));
     refreshScene({
       transformTree,
       selectedFrame: frameSelection.selectedFrame,
@@ -74,8 +72,22 @@ export const mountPanel: MountPanel = (container, context) => {
       report,
     });
   };
+  /** 障害物のグリッドとゾーンを置く。走行デバッグが入っていて TF が無ければ、/lightnav/pose で代わりに置く。 */
+  const placeObstacles = () => {
+    const selectedFrame = frameSelection.selectedFrame;
+    const place = (object: Object3D, frame: string): Placement => {
+      if (form.navigationDebug.checked) return navigationDebug.placeInRobotFrame(object, frame, transformTree, selectedFrame);
+      return setObjectTransform(object, frame, selectedFrame, transformTree) ? "transform" : "none";
+    };
+    const gridFrame = obstacles.frame;
+    report("obstacleTransform", gridFrame ? placementReasons("障害物の grid", place(obstacles.gridGroup, gridFrame), gridFrame, selectedFrame).join("") : "");
+    const zoneFrame = obstacles.zoneFrame;
+    if (!zoneFrame) obstacles.zoneGroup.visible = false;
+    report("obstacleZones", zoneFrame ? placementReasons("障害物のゾーン", place(obstacles.zoneGroup, zoneFrame), zoneFrame, selectedFrame).join("") : "");
+  };
   const frameSelection = createFrameSelection(select, transformTree, refresh);
   releases.push(createObstacleController(context, form, obstacles, refresh, report));
+  releases.push(createNavigationDebugController(context, form, navigationDebug, refresh, report));
   obstacles.clear();
   const clouds = createCloudController(scene, context, form, report, refresh);
   releases.push(subscribeTransforms(context, transformTree, report, () => { frameSelection.update(); }));
