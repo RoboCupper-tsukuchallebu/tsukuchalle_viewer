@@ -118,3 +118,17 @@ export const teleopSpeedSetTimeoutMs = 12_000;
 
 /** 今の値の読み直しで、返事を待つ時間。これを過ぎたら次の読み直しに進む。 */
 export const teleopSpeedReadTimeoutMs = 5000;
+
+// lightnav の走行の調整（Issue #25）。値の既定・起動時の値はロボット側の設定ファイルだけが持つ。ここには書かない。
+
+/** 今の値を読み直す間隔。前の返事が来るまでは次を送らない。 */
+export const lightnavTuningPollIntervalMs = 3000;
+
+/**
+ * 今の値の読み直しで、返事を待つ時間。ブリッジはノードごとに最大 5 秒待つので、それより長くする
+ * （ノードが 1 つ止まっていても、ほかのノードの値は返ってくる）。
+ */
+export const lightnavTuningReadTimeoutMs = 8000;
+
+/** setParameters の返事を待つ時間。ブリッジの待ち時間（5 秒 + 5 秒）より長くする。 */
+export const lightnavTuningSetTimeoutMs = 12_000;

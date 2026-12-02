@@ -8,6 +8,18 @@ import { WebSocketServer, type WebSocket as ServerSocket } from "ws";
  * - 書き込める名前は writableLimitNames の対応表にある名前だけ。上限（対応する値）を超える値・0 以下・数でない値は拒む。
  * - 拒むときも、返事は「設定のあとに読み直した今の値」。
  */
+/**
+ * 汎用の受け付け規則（lightnav の調整項目用）。本物のノードに合わせる。
+ * - double: type: "float64" が必要（無いと整数として渡り、型の違いで拒む）。
+ * - integer: type の印が無く、整数であること。
+ * - 起動時の値（startupValue）を基準に、increase-only は以上・both はどちらでもよい・read-only は常に拒む。
+ */
+export type FakeParameterRule = {
+  valueType: "double" | "integer";
+  direction: "increase-only" | "both" | "read-only";
+  startupValue: number;
+};
+
 export type FakeParameterModel = {
   values: Record<string, number>;
   /** 書ける名前 → 上限を持つ名前。 */
@@ -18,6 +30,10 @@ export type FakeParameterModel = {
   isRejectingEverything: boolean;
   /** true なら、setParameters に空の一覧を返す（ノードが応答せず、ブリッジが空の返事を返すとき）。 */
   isReturningEmptyListForSet?: boolean;
+  /** 名前 → 汎用の受け付け規則。ここにある名前は writableLimitNames ではなく、この規則で受け付けを決める。 */
+  rules?: Record<string, FakeParameterRule>;
+  /** getParameters で名前を返さない（ノードに無い名前）。 */
+  absentNames?: string[];
 };
 
 export type ReceivedFrame = { connectionIndex: number; json?: Record<string, unknown>; binary?: Buffer };
@@ -54,6 +70,18 @@ export class FakeFoxgloveServer {
     });
   }
 
+  static #isAcceptedByRule(rule: FakeParameterRule, parameter: { value?: unknown; type?: string }): boolean {
+    const value = parameter.value;
+    if (typeof value !== "number" || !Number.isFinite(value) || rule.direction === "read-only") {
+      return false;
+    }
+    const hasFloatMark = parameter.type === "float64";
+    if (rule.valueType === "double" ? !hasFloatMark : hasFloatMark || !Number.isInteger(value)) {
+      return false;
+    }
+    return rule.direction === "both" || value >= rule.startupValue;
+  }
+
   #answerParameterRequest(message: Record<string, unknown>, socket: ServerSocket): void {
     const model = this.parameterModel;
     if (model === undefined || !model.isResponding) {
@@ -67,6 +95,13 @@ export class FakeFoxgloveServer {
       requestedNames = parameters.map((parameter) => parameter.name);
       if (!model.isRejectingEverything) {
         for (const parameter of parameters) {
+          const rule = model.rules?.[parameter.name];
+          if (rule !== undefined) {
+            if (FakeFoxgloveServer.#isAcceptedByRule(rule, parameter)) {
+              model.values[parameter.name] = parameter.value as number;
+            }
+            continue;
+          }
           const limitName = model.writableLimitNames[parameter.name];
           const limit = limitName === undefined ? undefined : model.values[limitName];
           const value = parameter.value;
@@ -83,7 +118,14 @@ export class FakeFoxgloveServer {
     }
     // 本物のブリッジは、小数の値に type: "float64" を付けて返す。
     const isEmptyAnswer = message["op"] === "setParameters" && model.isReturningEmptyListForSet === true;
-    const parameters = isEmptyAnswer ? [] : requestedNames.flatMap((name) => (name in model.values ? [{ name, value: model.values[name], type: "float64" }] : []));
+    const parameters = isEmptyAnswer ? [] : requestedNames.flatMap((name) => {
+      const value = model.values[name];
+      if (value === undefined || model.absentNames?.includes(name) === true) {
+        return [];
+      }
+      // 整数のパラメータには、型の印を付けない。
+      return [model.rules?.[name]?.valueType === "integer" ? { name, value } : { name, value, type: "float64" }];
+    });
     socket.send(JSON.stringify({ op: "parameterValues", parameters, id: message["id"] }));
   }
 
