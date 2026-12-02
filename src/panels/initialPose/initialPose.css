@@ -1,0 +1,5 @@
+.panel-initial-pose { min-width: 0; overflow-wrap: anywhere; }
+.panel-initial-pose label { display: block; margin-bottom: 0.5rem; }
+.panel-initial-pose input[type="number"] { box-sizing: border-box; width: 7rem; max-width: 100%; min-height: 44px; }
+.panel-initial-pose button { min-height: 44px; margin: 0.25rem 0.5rem 0.25rem 0; }
+.panel-initial-pose [data-control="initial-pose-validation"] { color: #b45309; }
