@@ -2,7 +2,7 @@ import { BufferGeometry, Float32BufferAttribute, Group, Line, LineBasicMaterial,
 import { staleThresholdMs, topicNames } from "../../config.ts";
 import { requestConfirmation } from "../../control/confirmDialog.ts";
 import { actionRoot, createGoal, MissionClient, record, type Waypoint } from "../../control/missionClient.ts";
-import { missionResultText, missionFeedbackText, missionStatusText } from "../../control/missionResultText.ts";
+import { missionFeedback, missionResultText, missionFeedbackText, missionStatusText } from "../../control/missionResultText.ts";
 import type { MountPanel, PanelContext } from "../../layout/panelContext.ts";
 import { waypointStore } from "../../store/waypointStore.ts";
 import { addOverlay, getRobotPoseInMap, onGroundClick, onGroundClickRejected } from "../3d/viewApi.ts";
@@ -91,7 +91,7 @@ function confirmation(goal: ReturnType<typeof createGoal>, context: PanelContext
   if (!first || !last) return Promise.resolve(false);
   const pose = getRobotPoseInMap();
   const localization = record(context.topicStore.get(topicNames.localizationStatus)?.value)["state"];
-  const currentIndex = record(record(context.topicStore.get(`${actionRoot}/feedback`)?.value)["feedback"])["current_waypoint_index"];
+  const currentIndex = missionFeedback(context.topicStore.get(`${actionRoot}/feedback`)?.value)["current_waypoint_index"];
   const currentText = typeof currentIndex === "number" ? `（現在 ${currentIndex + 1} 番目）` : "";
   const warnings = [`実行中の mission ${currentText}は打ち切られ、新しい goal に置き換えられます（preempt）。`];
   const localizationAge = context.topicStore.ageMs(topicNames.localizationStatus);

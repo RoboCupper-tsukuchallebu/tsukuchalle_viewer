@@ -1,4 +1,6 @@
 import fixtureBytes from "./missionCdr.json";
+// ここのスキーマは ROS の型そのまま（action の Goal・Result・Feedback が入れ子）で、rclpy のバイト列の配置を確かめるためのもの。
+// foxglove_bridge が広告するスキーマ（平ら）ではない。そちらは bridgeMissionSchemas.ts にある。
 export const uuid = Array.from({ length: 16 }, (_, index) => index);
 export const uuidDefinition = `unique_identifier_msgs/UUID goal_id
 ================================================================================

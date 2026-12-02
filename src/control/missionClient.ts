@@ -43,10 +43,16 @@ export class MissionClient {
     }
   }
 
+  /**
+   * foxglove_bridge は SendGoal_Request を「goal_id の後ろに Goal の欄がそのまま並ぶ」平らなスキーマで広告する
+   * （`goal` という欄は無い）。入れ子のまま書くと waypoints が空の goal になり、mission に拒否される。
+   * CDR では入れ子の構造体も欄が並ぶだけなので、平らに書いたバイト列は ROS の SendGoal_Request と同じになる。
+   */
   sendGoal(goal: ReturnType<typeof createGoal>) {
-    return this.call(`${actionRoot}/send_goal`, goal, serviceTimeoutMs);
+    return this.call(`${actionRoot}/send_goal`, { goal_id: goal.goal_id, ...goal.goal }, serviceTimeoutMs);
   }
 
+  /** 応答も平らで、status の後ろに Result の欄（success、message、reached_count）が並ぶ。 */
   getResult(goalId: ReturnType<typeof createGoal>["goal_id"]) {
     return this.call(`${actionRoot}/get_result`, { goal_id: goalId });
   }

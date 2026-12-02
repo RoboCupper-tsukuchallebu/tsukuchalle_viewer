@@ -265,16 +265,20 @@ describe("mission の操作", () => {
     const { mountPanel } = await import("../../src/panels/waypoints/index.ts");
     const { waypointStore } = await import("../../src/store/waypointStore.ts");
     const { actionRoot } = await import("../../src/control/missionClient.ts");
-    const { goalSchema, uuidDefinition, resultResponseSchema, resultResponse } = await import("../fixtures/missionCdr.ts");
+    const { resultResponse } = await import("../fixtures/missionCdr.ts");
+    // foxglove_bridge が広告するのと同じ平らなスキーマ。
+    const { bridgeSendGoalRequestSchema, bridgeSendGoalResponseSchema, bridgeGetResultRequestSchema, bridgeGetResultResponseSchema } = await import("../fixtures/bridgeMissionSchemas.ts");
     const context = createContext(); const writing = context.connections.writing;
     if (!writing) throw new Error("writing missing");
     vi.spyOn(writing, "state", "get").mockReturnValue("connected");
     const description = (schema: string) => ({ encoding: "cdr", schemaName: "test", schema });
+    // accepted = true、stamp = 0（CDR のヘッダ、bool、整列の 3 バイト、sec、nanosec）。
+    const acceptedResponse = new Uint8Array([0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     vi.spyOn(writing, "services", "get").mockReturnValue(new Map([
-      [1, { id: 1, name: `${actionRoot}/send_goal`, type: "goal", request: description(goalSchema), response: description("bool accepted") }],
-      [2, { id: 2, name: `${actionRoot}/get_result`, type: "result", request: description(uuidDefinition), response: description(resultResponseSchema) }],
+      [1, { id: 1, name: `${actionRoot}/send_goal`, type: "goal", request: description(bridgeSendGoalRequestSchema), response: description(bridgeSendGoalResponseSchema) }],
+      [2, { id: 2, name: `${actionRoot}/get_result`, type: "result", request: description(bridgeGetResultRequestSchema), response: description(bridgeGetResultResponseSchema) }],
     ]));
-    const call = vi.spyOn(writing, "callService").mockImplementation((id) => Promise.resolve({ encoding: "cdr", payload: id === 1 ? new Uint8Array([0, 1, 0, 0, 1]) : resultResponse }));
+    const call = vi.spyOn(writing, "callService").mockImplementation((id) => Promise.resolve({ encoding: "cdr", payload: id === 1 ? acceptedResponse : resultResponse }));
     const viewingCall = vi.spyOn(context.connections.viewing, "callService");
     const container = document.createElement("div"); document.body.append(container);
     const dispose = mountPanel(container, context); waypointStore.add(1, 2); context.writeGate.enable();
@@ -283,6 +287,12 @@ describe("mission の操作", () => {
     document.querySelector<HTMLButtonElement>('[data-role="confirm"]')?.click();
     await vi.waitFor(() => { expect(call).toHaveBeenCalledTimes(2); });
     await vi.waitFor(() => { expect(container.textContent).toContain("fail"); });
+    // 送った payload を ROS の SendGoal_Request（goal が入れ子）として読むと、置いた waypoint が入っている。
+    const { goalSchema } = await import("../fixtures/missionCdr.ts");
+    const { createCdrDecoder } = await import("../../src/decoding/channelDecoder.ts");
+    const goalPayload = call.mock.calls.find(([serviceId]) => serviceId === 1)?.[1];
+    if (!goalPayload) throw new Error("send_goal が呼ばれていない");
+    expect(createCdrDecoder(goalSchema)(goalPayload)).toMatchObject({ goal: { waypoints: [{ x: 1, y: 2 }], start_index: 0 } });
     expect(viewingCall).not.toHaveBeenCalled();
     waypointStore.remove(0); dispose();
   });
@@ -291,20 +301,24 @@ describe("mission の操作", () => {
     const { mountPanel } = await import("../../src/panels/waypoints/index.ts");
     const { waypointStore } = await import("../../src/store/waypointStore.ts");
     const { actionRoot } = await import("../../src/control/missionClient.ts");
-    const { goalSchema, uuidDefinition, resultResponseSchema, resultResponse } = await import("../fixtures/missionCdr.ts");
+    const { resultResponse } = await import("../fixtures/missionCdr.ts");
+    // foxglove_bridge が広告するのと同じ平らなスキーマ。
+    const { bridgeSendGoalRequestSchema, bridgeSendGoalResponseSchema, bridgeGetResultRequestSchema, bridgeGetResultResponseSchema } = await import("../fixtures/bridgeMissionSchemas.ts");
     const context = createContext();
     const writing = context.connections.writing;
     if (!writing) throw new Error("writing missing");
     vi.spyOn(writing, "state", "get").mockReturnValue("connected");
     const description = (schema: string) => ({ encoding: "cdr", schemaName: "test", schema });
+    // accepted = true、stamp = 0（CDR のヘッダ、bool、整列の 3 バイト、sec、nanosec）。
+    const acceptedResponse = new Uint8Array([0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     vi.spyOn(writing, "services", "get").mockReturnValue(new Map([
-      [1, { id: 1, name: `${actionRoot}/send_goal`, type: "goal", request: description(goalSchema), response: description("bool accepted") }],
-      [2, { id: 2, name: `${actionRoot}/get_result`, type: "result", request: description(uuidDefinition), response: description(resultResponseSchema) }],
+      [1, { id: 1, name: `${actionRoot}/send_goal`, type: "goal", request: description(bridgeSendGoalRequestSchema), response: description(bridgeSendGoalResponseSchema) }],
+      [2, { id: 2, name: `${actionRoot}/get_result`, type: "result", request: description(bridgeGetResultRequestSchema), response: description(bridgeGetResultResponseSchema) }],
     ]));
     let resolveFirst: (value: { encoding: string; payload: Uint8Array }) => void = () => {};
     const firstResult = new Promise<{ encoding: string; payload: Uint8Array }>((resolve) => { resolveFirst = resolve; });
     const call = vi.spyOn(writing, "callService").mockImplementation((id) => {
-      if (id === 1) return Promise.resolve({ encoding: "cdr", payload: new Uint8Array([0, 1, 0, 0, 1]) });
+      if (id === 1) return Promise.resolve({ encoding: "cdr", payload: acceptedResponse });
       if (call.mock.calls.filter(([serviceId]) => serviceId === 2).length === 1) return firstResult;
       return new Promise(() => {});
     });
