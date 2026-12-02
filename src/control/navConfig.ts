@@ -167,6 +167,9 @@ export function navConfigWarnings(changes: readonly NavConfigChange[]): string[]
     if (before === null) {
       warnings.push(`${item.label}: 設定ファイルにまだ無い項目を足します。ノードの既定値から変わることがあります。`);
     }
+    if (item.optionalReadGroup?.startsWith("local-plan") === true) {
+      warnings.push(`${item.label}: lightnav の PR #118（局所経路）より前の版のロボットでは、書いても効きません。`);
+    }
     if (item.isCappedBySafetyGate === true) {
       warnings.push(`${item.label}: 実際の指令は safety_gate の上限で頭打ちになります（ここで上げても、それ以上は出ません）。`);
     }

@@ -197,7 +197,7 @@ lightnav_sim と書き込み用 bridge を起動し、点群を購読したま�
 | lightnav_mission | `default_arrival_radius_m`（途中の waypoint の到達半径） | 小数 | どちらにも |
 | lightnav_mission | `final_arrival_radius_m`（最後の waypoint の到達半径） | 小数 | どちらにも |
 
-項目の表は `src/control/lightnavTuning.ts` の `tuningItems` です。名前と方向は lightweight-nav-stack（develop）の各 README とノードの検証のコードに合わせています。既定値・起動時の値は、ビューアには書いていません。
+項目の表は `src/control/lightnavTuning.ts` の `tuningItems` です。名前と方向は lightweight-nav-stack の各 README とノードの検証のコードに合わせています（局所経路の項目は `feat/local-plan-layer`、PR #118 のコード。それ以外は develop）。既定値・起動時の値は、ビューアには書いていません。
 
 - **「大きくする方向だけ」の基準は、ノードが起動したときの値です。ビューアからは読めません。** 一度大きくしたあと、起動時の値まで戻すのは通ります。起動時の値より小さい値はロボットが拒みます。画面は「今の値より小さい」というだけでは止めません（止めると、起動時の値へ戻す操作まで塞ぐため）。確認の画面に注意を出します。
 - **拒まれた理由（`SetParametersResult` の `reason`）は、ビューアには届きません。** foxglove_bridge は set の結果を捨て、読み直した今の値だけを返します。画面には「受け付けませんでした」、今の値、その項目の制約、「理由はロボット側のログにあります」を出します。

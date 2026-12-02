@@ -29,7 +29,7 @@ const currentValuesOf = (entries: Record<string, number>): Map<string, number> =
 const textsOf = (entries: Record<string, string>): Map<string, string> => new Map(Object.entries(entries).map(([shortName, text]) => [itemNamed(shortName).parameterName, text]));
 
 describe("項目の表", () => {
-  test("名前と方向が、lightnav の README・ノードの検証（develop）と合っている", () => {
+  test("名前と方向が、lightnav の README・ノードの検証（develop と、局所経路は PR #118）と合っている", () => {
     // Arrange・Act
     const summary = tuningItems.map((item) => `${item.parameterName} ${item.valueType} ${item.direction}`);
 

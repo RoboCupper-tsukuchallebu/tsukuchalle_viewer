@@ -67,7 +67,8 @@ function defineItem(source: TuningItemSource): TuningItem {
 const smallerIsLessSafe = (warning: string): NonNullable<TuningItem["riskyChange"]> => ({ direction: "decrease", warning });
 
 /**
- * 項目の表。名前・方向は lightweight-nav-stack（develop）の各 README と、ノードの検証のコードに合わせる。
+ * 項目の表。名前・方向は lightweight-nav-stack の各 README と、ノードの検証のコードに合わせる
+ * （局所経路の項目は feat/local-plan-layer、PR #118 のコード。それ以外は develop）。
  * 既定値・起動時の値は書かない（ロボット側の設定ファイルが持つ）。
  */
 export const tuningItems: readonly TuningItem[] = [

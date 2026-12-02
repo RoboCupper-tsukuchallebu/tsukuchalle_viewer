@@ -138,6 +138,8 @@ describe("確認の画面の注意", () => {
     expect(warningsFor("v_max", 0.3, 0.5)).toContain("自動走行の最大の速さが上がります");
     expect(warningsFor("v_max", 0.3, 0.5)).toContain("safety_gate の上限で頭打ち");
     expect(warningsFor("v_avoid", null, 0.2)).toContain("設定ファイルにまだ無い項目を足します");
+    expect(warningsFor("local_goal_distance_m", 2.5, 3)).toContain("PR #118（局所経路）より前の版のロボットでは、書いても効きません");
+    expect(warningsFor("v_max", 0.3, 0.5)).not.toContain("PR #118");
   });
 });
 
