@@ -10,11 +10,20 @@ function valueOf(value: unknown, key: string): unknown {
   return value !== null && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined;
 }
 
-/** mission が今走っているか。feedback が古い（受信から status の閾値を超えた）ときは走っているとみなさない。 */
-export function isMissionRunning(topicStore: TopicStore): boolean {
+/**
+ * mission が走っていると見なせる残りの時間（ミリ秒）。走っていなければ undefined。
+ * feedback が古い（受信から status の閾値を超えた）ときは走っているとみなさない。mission が終わると feedback は止まるので、
+ * 最後の feedback からこの時間が過ぎたら描き直す必要がある。
+ */
+export function missionRunningRemainingMs(topicStore: TopicStore): number | undefined {
   const state = valueOf(topicStore.get(`${actionRoot}/feedback`)?.value, "state");
   const age = topicStore.ageMs(`${actionRoot}/feedback`);
-  return typeof state === "string" && runningMissionStates.includes(state) && age !== undefined && age <= staleThresholdMs.status;
+  if (typeof state !== "string" || !runningMissionStates.includes(state) || age === undefined || age > staleThresholdMs.status) return undefined;
+  return staleThresholdMs.status - age;
+}
+
+export function isMissionRunning(topicStore: TopicStore): boolean {
+  return missionRunningRemainingMs(topicStore) !== undefined;
 }
 
 /** 送れない理由。送れるなら undefined。 */

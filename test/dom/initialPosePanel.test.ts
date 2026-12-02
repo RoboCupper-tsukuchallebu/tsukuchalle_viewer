@@ -223,6 +223,37 @@ describe("初期位置のパネル", () => {
     dialogButton("cancel").click();
   });
 
+  test("mission が終わって feedback が止まると、5 秒後に走行中の理由が消えて送れるようになる。パネルを閉じるとタイマーは止まる", () => {
+    vi.useFakeTimers();
+    try {
+      dispose();
+      topicStore = new TopicStore();
+      container.replaceChildren();
+      dispose = mountPanel(container, createContext());
+      writeGate.enable();
+      type("initial-pose-x", "1");
+      type("initial-pose-y", "2");
+      type("initial-pose-z", "40.5");
+      topicStore.put(`${actionRoot}/feedback`, { state: "FOLLOWING" }, 0n);
+      expect(buttonControl("initial-pose-send").disabled).toBe(true);
+      expect(control("initial-pose-blockers").textContent).toContain("mission が走行中");
+
+      vi.advanceTimersByTime(4900);
+      expect(buttonControl("initial-pose-send").disabled).toBe(true);
+      vi.advanceTimersByTime(200);
+
+      expect(control("initial-pose-blockers").textContent).toBe("");
+      expect(buttonControl("initial-pose-send").disabled).toBe(false);
+      topicStore.put(`${actionRoot}/feedback`, { state: "FOLLOWING" }, 0n);
+      expect(vi.getTimerCount()).toBe(1);
+      dispose();
+      expect(vi.getTimerCount()).toBe(0);
+      dispose = mountPanel(container, createContext());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("地図をクリックしただけでは、手で入れた yaw の指定を未指定に戻さない", () => {
     inputControl("initial-pose-yaw-specified").click();
     type("initial-pose-yaw", "45");

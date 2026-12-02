@@ -8,7 +8,7 @@ import { topicNames } from "../../config.ts";
 import { localizationSummary } from "../status/statusData.ts";
 import { addOverlay, getLastKnownRobotHeight, getMapHeightAt, isInitialPoseMode, onInitialPoseModeChange, onInitialPosePick, setInitialPoseMode } from "../3d/viewApi.ts";
 import { applyPick, describeLastPoseHeight, emptyPoseFormState, parsePoseForm, refreshHeightForPosition, type PoseFormState } from "./poseForm.ts";
-import { findSendBlocker, resetWarnings, sendBlockReasons } from "./sendGuard.ts";
+import { findSendBlocker, missionRunningRemainingMs, resetWarnings, sendBlockReasons } from "./sendGuard.ts";
 import "./initialPose.css";
 
 const markerColor = 0x44ff88;
@@ -112,7 +112,12 @@ export const mountPanel: MountPanel = (container, context) => {
     }
   };
   const canSend = () => context.writeGate.isEnabled && context.connections.writing?.state === "connected";
+  // mission が終わると feedback が止まり、描き直す契機が無くなる。判定の期限が切れる時刻に 1 回描き直す（走行中の理由が出ている間だけ）。
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   const render = () => {
+    clearTimeout(expiryTimer);
+    const remainingMs = missionRunningRemainingMs(context.topicStore);
+    if (remainingMs !== undefined) expiryTimer = setTimeout(render, remainingMs + 1);
     const parsed = parsePoseForm(draft);
     clearOverlay(overlay);
     if (parsed.isValid) renderPreview(parsed.pose);
@@ -211,6 +216,7 @@ export const mountPanel: MountPanel = (container, context) => {
   render();
   renderLocalization();
   return () => {
+    clearTimeout(expiryTimer);
     setInitialPoseMode(false);
     releases.forEach((release) => { release(); });
     clearOverlay(overlay);
