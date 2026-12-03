@@ -155,12 +155,12 @@ describe("一覧の各点の、到着時の行動", () => {
     expect(control<HTMLInputElement>(0, "heading-degrees").value).toBe("90.0");
   });
 
-  it("通過のまま向き合わせにすると、その行に理由が出る。lightnav が未対応の向き合わせは、送れない旨も出る", () => {
+  it("通過のまま向き合わせにすると、その行に理由が出る。止まる行動との向き合わせには理由が出ない", () => {
     dispose = mountPanel(container, createContext());
     waypointStore.replaceAll([{ x: 1, y: 2, arrival_radius_m: 0, align_heading: true, heading_rad: 0 }, { x: 3, y: 4, arrival_radius_m: 0, arrival_action: 1, align_heading: true, heading_rad: 0 }]);
 
     expect(control(0, "waypoint-problem").textContent).toContain("両立しません");
-    expect(control(1, "waypoint-problem").textContent).toContain("align_heading は未対応");
+    expect(control(1, "waypoint-problem").textContent).toBe("");
   });
 
   it("問題のない点には理由を出さない", () => {
@@ -239,16 +239,54 @@ describe("送信（lightnav と同じ検査と、行動の欄の送信）", () =
     expect(sentGoals).toEqual([]);
   });
 
-  it("未対応の向き合わせがあると、送らず、未対応の理由を出す", async () => {
+  it("通過と向き合わせの組み合わせは、最後の点でも、確認も出さず、送らず、理由を出す", async () => {
     const context = createContext();
     const { sentGoals } = mockAcceptingBridge(context);
     dispose = mountPanel(container, context);
-    waypointStore.replaceAll([{ x: 1, y: 2, arrival_radius_m: 0, arrival_action: 1, align_heading: true, heading_rad: 1 }]);
+    waypointStore.replaceAll([{ x: 1, y: 2, arrival_radius_m: 0 }, { x: 3, y: 4, arrival_radius_m: 0, align_heading: true, heading_rad: 1 }]);
 
     sendNow(context);
 
-    await vi.waitFor(() => { expect(resultText()).toContain("align_heading は未対応"); });
+    await vi.waitFor(() => { expect(resultText()).toContain("2 番目: align_heading は"); });
+    expect(resultText()).toContain("両立しません");
+    expect(document.querySelector('[data-role="confirm"]')).toBeNull();
     expect(sentGoals).toEqual([]);
+  });
+
+  it("未対応の profile があると、送らず、未対応の理由を出す", async () => {
+    const context = createContext();
+    const { sentGoals } = mockAcceptingBridge(context);
+    dispose = mountPanel(container, context);
+    waypointStore.replaceAll([{ x: 1, y: 2, arrival_radius_m: 0, profile: "narrow" }]);
+
+    sendNow(context);
+
+    await vi.waitFor(() => { expect(resultText()).toContain("profile"); });
+    expect(resultText()).toContain("未対応");
+    expect(sentGoals).toEqual([]);
+  });
+
+  it("向き合わせの点は、確認の画面に向きを出し、確認のあとに heading_rad つきで送る", async () => {
+    const context = createContext();
+    const { sentGoals } = mockAcceptingBridge(context);
+    dispose = mountPanel(container, context);
+    waypointStore.replaceAll([
+      { x: 1, y: 2, arrival_radius_m: 0, arrival_action: 1, align_heading: true, heading_rad: Math.PI / 2 },
+      { x: 3, y: 4, arrival_radius_m: 0, arrival_action: 2, wait_s: 5, align_heading: true, heading_rad: -1.5 },
+    ]);
+
+    sendNow(context);
+    await vi.waitFor(() => { expect(document.querySelector('[data-role="confirm"]')).not.toBeNull(); });
+    const dialogText = document.querySelector("[role=dialog]")?.textContent ?? "";
+    expect(dialogText).toContain("1 番目: 止まる、向き 90.0°");
+    expect(sentGoals).toEqual([]);
+    document.querySelector<HTMLButtonElement>('[data-role="confirm"]')?.click();
+    await vi.waitFor(() => { expect(sentGoals).toHaveLength(1); });
+
+    const decoded = createCdrDecoder(bridgeSendGoalRequestSchema)(sentGoals[0] ?? new Uint8Array()) as { waypoints: { arrival_action: number; align_heading: boolean; heading_rad: number }[] };
+    expect(decoded.waypoints.map((point) => [point.arrival_action, point.align_heading])).toEqual([[1, true], [2, true]]);
+    expect(decoded.waypoints[0]?.heading_rad).toBeCloseTo(Math.PI / 2, 6);
+    expect(decoded.waypoints[1]?.heading_rad).toBeCloseTo(-1.5, 6);
   });
 
   it("確認の画面に、行動のある点と、最後の通過が止まるに読み替わる旨を出し、送る goal に行動の欄が入る", async () => {
@@ -289,6 +327,14 @@ describe("送信（lightnav と同じ検査と、行動の欄の送信）", () =
 });
 
 describe("mission の状態の表示", () => {
+  it("feedback の state の ALIGNING をパネルに出す", () => {
+    const context = createContext();
+    dispose = mountPanel(container, context);
+    context.topicStore.put(`${actionRoot}/feedback`, { state: "ALIGNING", current_waypoint_index: 0, distance_to_waypoint_m: 0, is_blocked: false }, 0n);
+
+    expect(container.textContent).toContain("状態: ALIGNING（到着した点で向きを合わせています）");
+  });
+
   it("feedback の state の WAITING・PAUSED をパネルに出す", () => {
     const context = createContext();
     dispose = mountPanel(container, context);

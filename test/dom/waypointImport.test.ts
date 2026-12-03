@@ -135,14 +135,24 @@ describe("ブラウザのファイルから読み込む", () => {
     }
   });
 
-  it("lightnav がまだ受け付けない点（向き合わせ）は読めるが、送れないことを添える", async () => {
+  it("向き合わせの点（止まる行動との組み合わせ）は読めて、送れないとは添えない", async () => {
     dispose = mountPanel(container, createContext());
 
     await chooseFile("waypoints:\n- {x: 1, y: 2, arrival_action: stop, align_heading: true, heading_rad: 1.5}\n");
 
     expect(waypointStore.get()).toEqual([{ x: 1, y: 2, arrival_radius_m: 0, arrival_action: 1, align_heading: true, heading_rad: 1.5 }]);
+    expect(message()).toContain("取り込みました");
+    expect(message()).not.toContain("送れません");
+  });
+
+  it("lightnav がまだ受け付けない点（profile）は読めるが、送れないことを添える", async () => {
+    dispose = mountPanel(container, createContext());
+
+    await chooseFile("waypoints:\n- {x: 1, y: 2, profile: narrow}\n");
+
+    expect(waypointStore.get()).toEqual([{ x: 1, y: 2, arrival_radius_m: 0, profile: "narrow" }]);
     expect(message()).toContain("送れません");
-    expect(message()).toContain("align_heading は未対応");
+    expect(message()).toContain("profile");
   });
 });
 

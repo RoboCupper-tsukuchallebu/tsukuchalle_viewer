@@ -16,7 +16,7 @@ describe("feedback の state の説明（Issue #108）", () => {
 
   it("WAITING・ALIGNING・PAUSED は、何をしている状態かを添える", () => {
     expect(textOf("WAITING")).toMatch(/^状態: WAITING（到着した点で待機中）、/);
-    expect(textOf("ALIGNING")).toMatch(/^状態: ALIGNING（向きを合わせ中）、/);
+    expect(textOf("ALIGNING")).toMatch(/^状態: ALIGNING（到着した点で向きを合わせています）、/);
     expect(textOf("PAUSED")).toMatch(/^状態: PAUSED（一時停止中）、/);
   });
 

@@ -1,6 +1,6 @@
 // foxglove_bridge（ROS 2 Jazzy、foxglove-sdk の ros-v3.6.0）が FollowWaypoints の内部サービスと
 // feedback トピックに広告するスキーマの文字列。ros/src/foxglove_bridge/src/message_definition_cache.cpp の
-// get_full_text を手でなぞって作った。Waypoint は lightweight-nav-stack の develop（02459ca、Issue #108 の PR #131 のあと）の Waypoint.msg の中身そのまま。
+// get_full_text を手でなぞって作った。Waypoint は lightweight-nav-stack の develop（c200e97、Issue #108 の PR #132 のあと）の Waypoint.msg と FollowWaypoints.action の中身そのまま。
 // - action の Goal・Result・Feedback は入れ子にならず、goal_id や status の後ろにそのまま並ぶ
 //   （"unique_identifier_msgs/UUID goal_id\n" + goalDef など）。`goal` や `result` という欄は無い。
 // - .action から取った部分は各行の前後の空白が削られ、.msg から取った部分はファイルの中身そのまま。
@@ -32,7 +32,7 @@ uint8 ARRIVAL_MANUAL=4          # 手動区間: 未対応で、送信時に拒�
 uint8 arrival_action            # 着いたときの行動。未知の値は送信時に拒否する
 
 float32 wait_s                  # ARRIVAL_WAIT の待ち秒数。0 以上 600 以下
-bool align_heading              # 着いたあと heading_rad に向き合ってから次へ。未対応で、送信時に拒否する（controller に向き合わせのモードが要る）。ARRIVAL_PASS とは両立しない
+bool align_heading              # 着いたあと heading_rad に向き合ってから次へ（controller がその場で回る。向きが合うまで回り続け、時間切れは無い）。ARRIVAL_PASS とは両立せず、送信時に拒否する
 float32 heading_rad             # map 座標系の向き（align_heading が true のときだけ使う）
 `;
 
@@ -62,7 +62,7 @@ export const bridgeGetResultRequestSchema = "unique_identifier_msgs/UUID goal_id
 export const bridgeGetResultResponseSchema = "int8 status\nbool success\nstring message\nuint32 reached_count";
 
 export const bridgeFeedbackMessageSchema = `unique_identifier_msgs/UUID goal_id
-string state                     # IDLE / PLANNING / FOLLOWING / PAUSED / WAITING（待機中）
+string state                     # IDLE / PLANNING / FOLLOWING / PAUSED / ALIGNING（向き合わせ中）/ WAITING（待機中）
 uint32 current_waypoint_index
 float32 distance_to_waypoint_m
 uint32 path_id

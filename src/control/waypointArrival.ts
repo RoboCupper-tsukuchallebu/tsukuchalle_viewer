@@ -66,11 +66,11 @@ export function findWaypointProblem(point: Waypoint): string | undefined {
 
 /**
  * 契約としては正しいが、今の lightnav がまだ実行できない指定の理由（find_unsupported_feature）。
- * lightnav が対応したら、ここを外す（lightnav の mission_logic.py と同時に直す）。
+ * 向き合わせ（align_heading）は lightnav の PR #132 で対応済みなので、ここには無い。
+ * lightnav が profile・MANUAL に対応したら、ここを外す（lightnav の mission_logic.py と同時に直す）。
  */
 export function findUnsupportedFeature(point: Waypoint): string | undefined {
   const behavior = behaviorOf(point);
-  if (behavior.align_heading) return "align_heading は未対応です（lightnav の controller にその場で向きを合わせるモードが要ります）";
   if (behavior.profile !== "") return `profile ${JSON.stringify(behavior.profile)} は未対応です（lightnav の Issue #108 の PR 2 で対応）`;
   if (behavior.arrival_action === arrivalAction.manual) return "ARRIVAL_MANUAL（手動区間）は未対応です（lightnav の Issue #108 の PR 3 で対応）";
   return undefined;
