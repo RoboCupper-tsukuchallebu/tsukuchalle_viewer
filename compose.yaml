@@ -34,11 +34,16 @@ services:
       # 画面からの保存（Issue #27）は robot.local.yaml を書く（robot.yaml は書かない）。config ディレクトリだけを書き込み可にする（robot.local.yaml とその写しを作るため）。
       - ${LIGHTNAV_DIR}/config:${LIGHTNAV_DIR}/config:rw
       - ${BAGS_DIR}:${BAGS_DIR}:ro
-      # waypoint の YAML は読むだけ（Issue #39）。create_host_path: false は、無いときに root 所有で作らないため
-      # （lightnav は一般ユーザーで動き、gamepad_waypoints が書けなくなる）。無ければ起動が止まるので、先に mkdir -p しておく（README）。
+      # waypoint の YAML は読むだけ（Issue #39）。
+      # 既定の場所（LIGHTNAV_DIR/data/waypoints）は、上の LIGHTNAV_DIR の読み取り専用のマウントから見えるので、専用のマウントは要らない。
+      # 無くても service-manager は起動し、一覧の API が 409（ディレクトリが無い）を返す（あとで lightnav が作れば、再起動なしで見える）。
+      # WAYPOINTS_DIR を指定したときだけ、その場所を同じパスで読み取り専用にマウントする。compose はマウントを条件で外せないので、
+      # 未指定・空のときは、必ずある LIGHTNAV_DIR を使われない場所に読み取り専用で重ねるだけにしている（害は無い）。
+      # create_host_path: false は、指定した場所が無いときに root 所有で作らないため（lightnav は一般ユーザーで動き、
+      # gamepad_waypoints が書けなくなる）。指定した場所が無いと service-manager の起動が止まるので、先に mkdir -p しておく（README）。
       - type: bind
-        source: ${WAYPOINTS_DIR:-${LIGHTNAV_DIR}/data/waypoints}
-        target: ${WAYPOINTS_DIR:-${LIGHTNAV_DIR}/data/waypoints}
+        source: ${WAYPOINTS_DIR:-${LIGHTNAV_DIR}}
+        target: ${WAYPOINTS_DIR:-/run/tsukuchalle-viewer/unused-waypoints-mount}
         read_only: true
         bind:
           create_host_path: false
