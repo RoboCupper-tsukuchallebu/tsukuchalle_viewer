@@ -1,11 +1,13 @@
-// Waypoints パネルの「ゲームパッドの点を取り込む」。閲覧用の接続で /lightnav/gamepad_waypoints を自分で購読する
-// （3D パネルが開いていなくても使えるように）。書き込み用の接続は使わず、取り込みは一覧を置き換えるだけで送信しない。
-import { topicNames } from "../../config.ts";
+// Waypoints パネルの「ゲームパッドの点を取り込む」。3D と共有する取得元（gamepadWaypointSource）から読む
+// （3D パネルが開いていなくても、取得元が閲覧用の接続で購読する）。書き込み用の接続は使わず、取り込みは一覧を置き換えるだけで送信しない。
 import { requestConfirmation } from "../../control/confirmDialog.ts";
+import { acquireGamepadWaypointSource } from "../../control/gamepadWaypointSource.ts";
 import type { PanelContext } from "../../layout/panelContext.ts";
 import { waypointStore } from "../../store/waypointStore.ts";
-import { evaluateGamepadImport } from "./gamepadImport.ts";
+import { describeReceived, evaluateGamepadSnapshot } from "./gamepadImport.ts";
 
+/** 「○秒前」の表示を進める間隔。 */
+const clockRefreshIntervalMs = 1000;
 const importButtonText = "ゲームパッドの点を取り込む";
 export const mappingNoticeText =
   "地図作り（mapping）中に登録した点は最適化前の座標なので、ずれることがあります（lightnav の refine_waypoints を通すと直ります）。";
@@ -16,8 +18,6 @@ export type GamepadImportControl = {
 };
 
 export function createGamepadImportControl(context: PanelContext): GamepadImportControl {
-  const viewing = context.connections.viewing;
-  const topic = topicNames.gamepadWaypoints;
   const element = document.createElement("div");
   const button = document.createElement("button");
   button.type = "button";
@@ -26,25 +26,25 @@ export function createGamepadImportControl(context: PanelContext): GamepadImport
   mappingNotice.textContent = mappingNoticeText;
   const statusLine = document.createElement("p");
   statusLine.dataset["role"] = "gamepad-import-reason";
-  element.append(button, mappingNotice, statusLine);
+  const receivedLine = document.createElement("p");
+  receivedLine.dataset["role"] = "gamepad-import-received";
+  element.append(button, mappingNotice, receivedLine, statusLine);
 
-  /**
-   * 最後に受け取った Path。購読の参照カウントのため、誰かが既に購読中なら、再購読しても最後の 1 通は届かない。
-   * その場合に限り、ストアの値（購読中なので新しい）で始める。誰も購読していなかったときは、ストアの古い値
-   * （取り消されたあとの値かもしれない）を使わず、購読後に届いた値だけを使う。
-   */
-  let latestValue: unknown = viewing.isSubscribedToTopic(topic) ? context.topicStore.get(topic)?.value : undefined;
+  /** 3D と共有する取得元。今の wire の購読が始まってから届いた値だけを持つ（ストアの古い値は使わない）。 */
+  const source = acquireGamepadWaypointSource(context.connections.viewing, context.topicStore);
   let importedMessage = "";
   let isDisposed = false;
 
   function render(): void {
-    const evaluation = evaluateGamepadImport(latestValue);
+    const snapshot = source.snapshot();
+    const evaluation = evaluateGamepadSnapshot(snapshot);
     button.disabled = !evaluation.isReady;
-    statusLine.textContent = evaluation.isReady ? importedMessage : evaluation.reason;
+    statusLine.textContent = [evaluation.isReady ? "" : evaluation.reason, importedMessage].filter((text) => text !== "").join(" ");
+    receivedLine.textContent = describeReceived(snapshot.latest, Date.now());
   }
 
   async function importPoints(): Promise<void> {
-    const evaluation = evaluateGamepadImport(latestValue);
+    const evaluation = evaluateGamepadSnapshot(source.snapshot());
     if (!evaluation.isReady) {
       render();
       return;
@@ -61,6 +61,13 @@ export function createGamepadImportControl(context: PanelContext): GamepadImport
         confirmLabel: "置き換える",
       });
       if (!isConfirmed || isDisposed) return;
+      // 確認している間に、点が変わった・サービスが止まったときは、確認した内容と違うので取り込まない。
+      const afterConfirmation = evaluateGamepadSnapshot(source.snapshot());
+      if (!afterConfirmation.isReady || JSON.stringify(afterConfirmation.points) !== JSON.stringify(evaluation.points)) {
+        importedMessage = "確認している間に点が変わった（またはサービスが止まった）ため、取り込みませんでした。";
+        render();
+        return;
+      }
     }
     importedMessage = `ゲームパッドの ${evaluation.points.length} 点を取り込みました。送信はしていません。`;
     waypointStore.replaceAll(evaluation.points);
@@ -68,19 +75,20 @@ export function createGamepadImportControl(context: PanelContext): GamepadImport
   }
 
   button.addEventListener("click", () => { void importPoints(); });
-  const releaseTopic = viewing.subscribeToTopic(topic);
-  const releaseListener = context.topicStore.subscribe(topic, (entry) => {
-    latestValue = entry.value;
+  const stopListening = source.subscribe(() => {
     importedMessage = "";
     render();
   });
+  // 「○秒前」を進める。
+  const clockTimer = setInterval(render, clockRefreshIntervalMs);
   render();
   return {
     element,
     dispose: () => {
       isDisposed = true;
-      releaseListener();
-      releaseTopic();
+      clearInterval(clockTimer);
+      stopListening();
+      source.release();
     },
   };
 }

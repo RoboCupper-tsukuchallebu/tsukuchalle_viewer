@@ -3,7 +3,9 @@ import { expect, it, vi } from "vitest";
 import { Scene, Sprite } from "three";
 import { topicNames } from "../../src/config.ts";
 import { FoxgloveClient } from "../../src/connection/foxgloveClient.ts";
+import { acquireGamepadWaypointSource } from "../../src/control/gamepadWaypointSource.ts";
 import { TopicStore } from "../../src/store/topicStore.ts";
+import { ChannelAnnouncingClient, pathChannel } from "../support/channelAnnouncingClient.ts";
 import { createControlsForm } from "../../src/panels/3d/controlsForm.ts";
 import { createGamepadWaypointController } from "../../src/panels/3d/gamepadWaypointController.ts";
 import { createGamepadWaypointLayer } from "../../src/panels/3d/gamepadWaypointLayer.ts";
@@ -17,7 +19,7 @@ function pathOf(count: number) {
 }
 
 function setup() {
-  const viewing = new FoxgloveClient({ url: "" });
+  const viewing = new ChannelAnnouncingClient();
   const writing = new FoxgloveClient({ url: "" });
   const releaseTopic = vi.fn();
   const viewingSubscribe = vi.spyOn(viewing, "subscribeToTopic").mockReturnValue(releaseTopic);
@@ -33,7 +35,7 @@ function setup() {
   const dispose = createGamepadWaypointController(context, form, layer, refresh, report);
   const spriteNames = () => { const names: string[] = []; scene.traverse((object) => { if (object instanceof Sprite) names.push(object.name); }); return names; };
   const toggle = (isOn: boolean) => { form.gamepadWaypoints.checked = isOn; form.gamepadWaypoints.dispatchEvent(new Event("change")); };
-  return { viewingSubscribe, writingSubscribe, writingCall, releaseTopic, topicStore, form, refresh, report, dispose, spriteNames, toggle };
+  return { viewing, viewingSubscribe, writingSubscribe, writingCall, releaseTopic, topicStore, form, refresh, report, dispose, spriteNames, toggle };
 }
 
 it("スイッチは既定で ON で、起動時に閲覧用の接続でこのトピックを購読する", () => {
@@ -115,4 +117,55 @@ it("片付けると購読を解除し、点を消す", () => {
   dispose();
   expect(releaseTopic).toHaveBeenCalledTimes(1);
   expect(spriteNames()).toEqual([]);
+});
+
+it("Waypoints パネルが購読を持っている間に、スイッチを OFF → ON にすると、再送なしで同じ点がすぐ戻る", () => {
+  const { viewing, topicStore, spriteNames, toggle, dispose } = setup();
+  const waypointsPanel = acquireGamepadWaypointSource(viewing, topicStore);
+  topicStore.put(topicNames.gamepadWaypoints, pathOf(3), 0n);
+  expect(spriteNames()).toEqual(["1", "2", "3"]);
+
+  toggle(false);
+  expect(spriteNames()).toEqual([]);
+  toggle(true);
+
+  expect(spriteNames()).toEqual(["1", "2", "3"]);
+  dispose();
+  waypointsPanel.release();
+});
+
+it("ストアに前回の値が残っていても、作り直した直後は何も出さない（購読後に届いた値だけを出す）", () => {
+  const { viewing, topicStore, spriteNames, dispose } = setup();
+  topicStore.put(topicNames.gamepadWaypoints, pathOf(3), 0n);
+  dispose();
+  expect(spriteNames()).toEqual([]);
+
+  const form = createControlsForm();
+  const scene = new Scene();
+  const again = createGamepadWaypointController(
+    { connections: { viewing, writing: null }, topicStore } as unknown as Parameters<typeof createGamepadWaypointController>[0],
+    form, createGamepadWaypointLayer(scene), vi.fn(), vi.fn(),
+  );
+
+  const names: string[] = [];
+  scene.traverse((object) => { if (object instanceof Sprite) names.push(object.name); });
+  expect(names).toEqual([]);
+  again();
+});
+
+it("サービスが止まる（unadvertise）と点を消し、エラーは出さない。再 advertise と再送で戻る", () => {
+  const { viewing, topicStore, report, spriteNames, dispose } = setup();
+  viewing.announceChannels([pathChannel(5)]);
+  topicStore.put(topicNames.gamepadWaypoints, pathOf(3), 0n);
+  expect(spriteNames()).toEqual(["1", "2", "3"]);
+
+  viewing.announceChannels([]);
+  expect(spriteNames()).toEqual([]);
+  expect(report).toHaveBeenLastCalledWith("gamepadWaypointsFormat", "");
+
+  viewing.announceChannels([pathChannel(5)]);
+  expect(spriteNames()).toEqual([]);
+  topicStore.put(topicNames.gamepadWaypoints, pathOf(2), 0n);
+  expect(spriteNames()).toEqual(["1", "2"]);
+  dispose();
 });

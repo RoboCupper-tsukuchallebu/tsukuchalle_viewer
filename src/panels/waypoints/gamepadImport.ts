@@ -1,5 +1,6 @@
 // ゲームパッドで登録した waypoint（/lightnav/gamepad_waypoints の Path）を、Waypoints パネルの一覧の点にする。
 // Path の読み方は 3D 側（gamepadWaypointLayer）と同じ extractPathPoints を使う。
+import type { GamepadWaypointSnapshot } from "../../control/gamepadWaypointSource.ts";
 import type { Waypoint } from "../../control/missionClient.ts";
 import { extractPathPoints } from "../3d/pathLayer.ts";
 
@@ -31,4 +32,23 @@ export function evaluateGamepadImport(value: unknown): GamepadImportEvaluation {
     isReady: true,
     points: extracted.points.map((point) => ({ x: point.x, y: point.y, arrival_radius_m: importedArrivalRadiusMeters })),
   };
+}
+
+/** 取得元の今の状態から、取り込めるかを調べる。サービスが止まっているときは、値があっても取り込めない。 */
+export function evaluateGamepadSnapshot(snapshot: GamepadWaypointSnapshot): GamepadImportEvaluation {
+  if (snapshot.isServiceStopped) {
+    return { isReady: false, reason: "ゲームパッドの waypoint のサービスが止まっています（トピックが無くなりました）。" };
+  }
+  return evaluateGamepadImport(snapshot.latest?.value);
+}
+
+const millisecondsPerSecond = 1000;
+
+/** 「n 点・○秒前に受信」。古さを画面で見えるようにする。未受信なら空。 */
+export function describeReceived(latest: GamepadWaypointSnapshot["latest"], nowMs: number): string {
+  if (latest === undefined) return "";
+  const extracted = extractPathPoints(latest.value);
+  const seconds = Math.max(0, Math.floor((nowMs - latest.receivedAtMs) / millisecondsPerSecond));
+  const subject = extracted ? `${extracted.points.length} 点` : "形式を読めない値";
+  return `${subject}・${seconds} 秒前に受信`;
 }

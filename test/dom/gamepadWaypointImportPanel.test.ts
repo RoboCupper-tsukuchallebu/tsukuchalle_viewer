@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { topicNames } from "../../src/config.ts";
-import { createViewerConnections } from "../../src/connection/connections.ts";
+import { FoxgloveClient } from "../../src/connection/foxgloveClient.ts";
+import { acquireGamepadWaypointSource } from "../../src/control/gamepadWaypointSource.ts";
 import { WriteGate } from "../../src/control/writeGate.ts";
 import type { PanelContext } from "../../src/layout/panelContext.ts";
 import { mountPanel } from "../../src/panels/waypoints/index.ts";
@@ -9,6 +10,7 @@ import { bindClientToTopicStore } from "../../src/store/channelBinding.ts";
 import { DiagnosticsStore } from "../../src/store/diagnosticsStore.ts";
 import { TopicStore } from "../../src/store/topicStore.ts";
 import { waypointStore } from "../../src/store/waypointStore.ts";
+import { ChannelAnnouncingClient, pathChannel } from "../support/channelAnnouncingClient.ts";
 
 const importButtonText = "ゲームパッドの点を取り込む";
 const header = (frameId: string) => ({ stamp: { sec: 0, nanosec: 0 }, frame_id: frameId });
@@ -19,10 +21,13 @@ function pathOf(positions: readonly (readonly [number, number])[], frameId = "ma
   };
 }
 
-function createContext(): PanelContext {
-  const connections = createViewerConnections({ viewingUrl: "ws://viewer.example/ws", writingUrl: "ws://viewer.example/ws-control", isViewingUrlOverridden: false });
+type TestContext = PanelContext & { connections: { viewing: ChannelAnnouncingClient; writing: FoxgloveClient } };
+
+function createContext(): TestContext {
+  const viewing = new ChannelAnnouncingClient();
+  const connections = { viewing, writing: new FoxgloveClient({ url: "ws://viewer.example/ws-control" }) };
   const topicStore = new TopicStore();
-  return { connections, topicStore, diagnosticsStore: new DiagnosticsStore(), channelBinding: bindClientToTopicStore(connections.viewing, topicStore), writeGate: new WriteGate() };
+  return { connections, topicStore, diagnosticsStore: new DiagnosticsStore(), channelBinding: bindClientToTopicStore(viewing, topicStore), writeGate: new WriteGate() };
 }
 
 function importButton(container: HTMLElement): HTMLButtonElement {
@@ -30,6 +35,7 @@ function importButton(container: HTMLElement): HTMLButtonElement {
   if (!button) throw new Error("取り込みボタンがありません");
   return button;
 }
+const receivedText = (container: HTMLElement) => container.querySelector('[data-role="gamepad-import-received"]')?.textContent ?? "";
 const reasonText = (container: HTMLElement) => container.querySelector('[data-role="gamepad-import-reason"]')?.textContent ?? "";
 const confirmDialog = () => document.querySelector('[role="dialog"]');
 const clickDialog = (role: "confirm" | "cancel") => { document.querySelector<HTMLButtonElement>(`[data-role="${role}"]`)?.click(); };
@@ -127,7 +133,6 @@ describe("ゲームパッドの点を取り込む", () => {
   it("取り込みでは、書き込み用の接続に何も送らず、自動で送信もしない", () => {
     const context = createContext();
     const writing = context.connections.writing;
-    if (!writing) throw new Error("writing missing");
     const writingCall = vi.spyOn(writing, "callService");
     const writingSubscribe = vi.spyOn(writing, "subscribeToTopic");
     const writingParameters = vi.spyOn(writing, "setParameters");
@@ -217,14 +222,113 @@ describe("ゲームパッドの waypoint の購読（閲覧用の接続、参照
     expect(importButton(container).disabled).toBe(false);
   });
 
-  it("3D パネルが既に購読中なら、最後に届いた値をそのまま使える（再購読しても最後の 1 通は届かないため）", () => {
+  it("3D パネルが既に購読中でも、ストアの古い値は使わない（3D が先に mount するので、いつもこの状態）", () => {
     const context = createContext();
-    const releaseThreeDimensional = context.connections.viewing.subscribeToTopic(topicNames.gamepadWaypoints);
+    const threeDimensional = acquireGamepadWaypointSource(context.connections.viewing, context.topicStore);
     context.topicStore.put(topicNames.gamepadWaypoints, pathOf([[1, 2]]), 0n);
+    threeDimensional.release();
+    const threeDimensionalAgain = acquireGamepadWaypointSource(context.connections.viewing, context.topicStore);
 
     dispose = mountPanel(container, context);
 
+    expect(importButton(container).disabled).toBe(true);
+    threeDimensionalAgain.release();
+  });
+});
+
+describe("タブの再訪・サービスの停止", () => {
+  it("タブを開き直す（unmount → mount、再送なし）と、前回の点は取り込めない。再送が届けば取り込める", () => {
+    const context = createContext();
+    const threeDimensional = acquireGamepadWaypointSource(context.connections.viewing, context.topicStore);
+    dispose = mountPanel(container, context);
+    context.topicStore.put(topicNames.gamepadWaypoints, pathOf([[1, 2]]), 0n);
     expect(importButton(container).disabled).toBe(false);
-    releaseThreeDimensional();
+
+    dispose();
+    threeDimensional.release();
+    container.replaceChildren();
+    const threeDimensionalAgain = acquireGamepadWaypointSource(context.connections.viewing, context.topicStore);
+    dispose = mountPanel(container, context);
+
+    expect(importButton(container).disabled).toBe(true);
+    expect(reasonText(container)).toContain("まだ受け取っていません");
+    context.topicStore.put(topicNames.gamepadWaypoints, pathOf([[5, 6]]), 0n);
+    expect(importButton(container).disabled).toBe(false);
+    threeDimensionalAgain.release();
+  });
+
+  it("サービスが止まる（unadvertise）と押せなくなり、理由を出す。再 advertise と再送で戻る", () => {
+    const context = createContext();
+    context.connections.viewing.announceChannels([pathChannel(5)]);
+    dispose = mountPanel(container, context);
+    context.topicStore.put(topicNames.gamepadWaypoints, pathOf([[1, 2]]), 0n);
+    expect(importButton(container).disabled).toBe(false);
+
+    context.connections.viewing.announceChannels([]);
+    expect(importButton(container).disabled).toBe(true);
+    expect(reasonText(container)).toContain("サービスが止まっています");
+    expect(receivedText(container)).toBe("");
+
+    context.connections.viewing.announceChannels([pathChannel(5)]);
+    expect(importButton(container).disabled).toBe(true);
+    context.topicStore.put(topicNames.gamepadWaypoints, pathOf([[7, 8]]), 0n);
+    expect(importButton(container).disabled).toBe(false);
+  });
+
+  it("確認を待っている間にサービスが止まったときは、取り込まない", async () => {
+    const context = createContext();
+    context.connections.viewing.announceChannels([pathChannel(5)]);
+    dispose = mountPanel(container, context);
+    waypointStore.add(9, 9);
+    context.topicStore.put(topicNames.gamepadWaypoints, pathOf([[1, 2]]), 0n);
+    importButton(container).click();
+    await vi.waitFor(() => { expect(confirmDialog()).not.toBeNull(); });
+
+    context.connections.viewing.announceChannels([]);
+    clickDialog("confirm");
+    await vi.waitFor(() => { expect(confirmDialog()).toBeNull(); });
+
+    expect(waypointStore.get()).toEqual([{ x: 9, y: 9, arrival_radius_m: 0 }]);
+    expect(reasonText(container)).toContain("取り込みませんでした");
+  });
+
+  it("確認を待っている間に点が変わったときは、確認した内容と違うので取り込まない", async () => {
+    const context = createContext();
+    dispose = mountPanel(container, context);
+    waypointStore.add(9, 9);
+    context.topicStore.put(topicNames.gamepadWaypoints, pathOf([[1, 2]]), 0n);
+    importButton(container).click();
+    await vi.waitFor(() => { expect(confirmDialog()).not.toBeNull(); });
+
+    context.topicStore.put(topicNames.gamepadWaypoints, pathOf([[3, 4], [5, 6]]), 0n);
+    clickDialog("confirm");
+    await vi.waitFor(() => { expect(confirmDialog()).toBeNull(); });
+
+    expect(waypointStore.get()).toEqual([{ x: 9, y: 9, arrival_radius_m: 0 }]);
+    expect(reasonText(container)).toContain("取り込みませんでした");
+  });
+});
+
+describe("受信の表示", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+  });
+  afterEach(() => {
+    dispose?.();
+    dispose = undefined;
+    vi.useRealTimers();
+  });
+
+  it("「n 点・○秒前に受信」を出し、時間が経つと秒が進む", () => {
+    const context = createContext();
+    dispose = mountPanel(container, context);
+    expect(receivedText(container)).toBe("");
+
+    context.topicStore.put(topicNames.gamepadWaypoints, pathOf([[1, 2], [3, 4]]), 0n);
+    expect(receivedText(container)).toBe("2 点・0 秒前に受信");
+    vi.advanceTimersByTime(5_000);
+
+    expect(receivedText(container)).toBe("2 点・5 秒前に受信");
   });
 });

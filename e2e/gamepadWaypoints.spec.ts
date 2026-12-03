@@ -48,8 +48,10 @@ test("既定で購読し、Path を受けても形式の警告を出さない。
   await expect(statusArea).not.toContainText("形式を読めません");
 
   await page.getByLabel(switchLabel).uncheck();
-  await page.waitForTimeout(200);
-  expect(server.jsonReceived("unsubscribe").flatMap((message) => message["subscriptionIds"] as number[])).not.toContain(subscription?.id);
+  // OFF のあとも購読が続いていることは、新しい Path が届いて取り込みの表示が変わることで確かめる（時間待ちの否定確認にしない）。
+  server.sendBinary(pathFrame(subscription?.id ?? 0, 4));
+  await expect(page.locator('[data-role="gamepad-import-received"]')).toContainText("4 点");
+  expect(server.jsonReceived("unsubscribe")).toHaveLength(0);
   expect(server.sockets).toHaveLength(1);
 });
 
@@ -69,8 +71,9 @@ test("Waypoints パネルに取り込める。3D の購読と共有し（購読�
   await expect(importButton).toBeEnabled();
 
   await page.getByLabel(switchLabel).uncheck();
-  await page.waitForTimeout(200);
-  expect(server.jsonReceived("unsubscribe").flatMap((message) => message["subscriptionIds"] as number[])).not.toContain(subscription?.id);
+  server.sendBinary(pathFrame(subscription?.id ?? 0, 3));
+  await expect(page.locator('[data-role="gamepad-import-received"]')).toContainText("3 点・0 秒前に受信");
+  expect(server.jsonReceived("unsubscribe")).toHaveLength(0);
 
   await importButton.click();
   await expect(waypointRows(page)).toHaveCount(3);
@@ -83,4 +86,35 @@ test("Waypoints パネルに取り込める。3D の購読と共有し（購読�
   await expect(page.locator('[role="dialog"]')).toBeVisible();
   await page.locator('[data-role="cancel"]').click();
   await expect(waypointRows(page)).toHaveCount(3);
+});
+
+test("タブを開き直すと前回の点は取り込めず、再送が届けば取り込める。サービスが止まると押せなくなり、再 advertise と再送で戻る", async ({ page }) => {
+  await openThreeDimensionalPanel(page);
+  const importButton = page.getByRole("button", { name: importButtonLabel });
+  await expect.poll(() => subscriptions().filter((subscription) => subscription.channelId === channelId)).toHaveLength(1);
+  const first = subscriptions().filter((subscription) => subscription.channelId === channelId)[0];
+  server.sendBinary(pathFrame(first?.id ?? 0, 3));
+  await expect(importButton).toBeEnabled();
+
+  await page.getByRole("tab", { name: "地図" }).click();
+  await expect.poll(() => server.jsonReceived("unsubscribe").flatMap((message) => message["subscriptionIds"] as number[])).toContain(first?.id);
+  await page.getByRole("tab", { name: "3D" }).click();
+  await expect.poll(() => subscriptions().filter((subscription) => subscription.channelId === channelId)).toHaveLength(2);
+  const second = subscriptions().filter((subscription) => subscription.channelId === channelId)[1];
+  await expect(importButton).toBeDisabled();
+  await expect(page.locator(".panel-waypoints")).toContainText("まだ受け取っていません");
+  server.sendBinary(pathFrame(second?.id ?? 0, 2));
+  await expect(importButton).toBeEnabled();
+
+  server.sendJson({ op: "unadvertise", channelIds: [channelId] });
+  await expect(importButton).toBeDisabled();
+  await expect(page.locator(".panel-waypoints")).toContainText("サービスが止まっています");
+
+  server.sendJson({ op: "advertise", channels: [{ ...sampleChannel, id: channelId, topic, schemaName: "nav_msgs/msg/Path" }] });
+  await expect.poll(() => subscriptions().filter((subscription) => subscription.channelId === channelId)).toHaveLength(3);
+  await expect(importButton).toBeDisabled();
+  const third = subscriptions().filter((subscription) => subscription.channelId === channelId)[2];
+  server.sendBinary(pathFrame(third?.id ?? 0, 5));
+  await expect(importButton).toBeEnabled();
+  await expect(page.locator('[data-role="gamepad-import-received"]')).toContainText("5 点");
 });
