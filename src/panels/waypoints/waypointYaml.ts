@@ -3,7 +3,7 @@
 // YAML の最上位の欄の名前は `waypoints`（Issue #39 の本文の `points` は誤り）。
 // 読むときは lightnav の parse_waypoints_document に合わせた検査（yaw・stamp・position_std_m は null でなければ有限の数か調べて、値は捨てる）。
 // 知らない欄（recorded_with・correction_m・flagged など）は読み飛ばす。数・profile は、PyYAML（YAML 1.1）でも同じ値になる書き方だけを受ける。
-import { parseDocument, type Document } from "yaml";
+import { isAlias, isMap, isScalar, parseDocument, type Document } from "yaml";
 import type { Waypoint } from "../../control/missionClient.ts";
 import { arrivalAction, behaviorOf, findWaypointProblem, isDefaultBehavior } from "../../control/waypointArrival.ts";
 import { describeSource, isDecimalIntegerSource, isDecimalNumberSource, isStringInPyyaml } from "./pyyamlCompatibility.ts";
@@ -74,6 +74,25 @@ function isEntry(value: unknown): value is Entry {
 
 class WaypointFileProblem extends Error {}
 
+/** YAML 1.1 の併合のキー。yaml（1.2 の core）は併合せず、ただのキーとして読み飛ばすが、lightnav の PyYAML は併合する。 */
+const mergeKey = "<<";
+
+/** 辞書の節に `<<` のキーがあるか（引用符つき・別名のキーも含む。値が lightnav と違い得るので、併合するかどうかを問わず断る）。 */
+function hasMergeKey(node: unknown, yamlDocument: Document): boolean {
+  const resolvedNode = isAlias(node) ? node.resolve(yamlDocument) : node;
+  if (!isMap(resolvedNode)) return false;
+  return resolvedNode.items.some(({ key }) => {
+    const resolvedKey = isAlias(key) ? key.resolve(yamlDocument) : key;
+    return isScalar(resolvedKey) && resolvedKey.value === mergeKey;
+  });
+}
+
+function rejectMergeKey(node: unknown, yamlDocument: Document, place: string): void {
+  if (hasMergeKey(node, yamlDocument)) {
+    throw new WaypointFileProblem(`${place}に ${mergeKey} の併合があるので読みません（lightnav の PyYAML は併合し、到着時の行動などが違い得るため。欄を直接書いてください）`);
+  }
+}
+
 /** 理由の文に入れる値。文字列は引用符つき、undefined（欄が無い）は undefined と出す。 */
 function describeValue(value: unknown): string {
   const text = JSON.stringify(value) as string | undefined;
@@ -142,6 +161,7 @@ function readBehavior(entry: Entry, nodeOf: NodeOf, prefix: string): Partial<Way
 function readEntry(entry: unknown, yamlDocument: Document, index: number): Waypoint {
   const prefix = `waypoints[${String(index)}]`;
   if (!isEntry(entry)) throw new WaypointFileProblem(`${prefix} は辞書でなければなりません`);
+  rejectMergeKey(yamlDocument.getIn(["waypoints", index], true), yamlDocument, `${prefix} `);
   const nodeOf: NodeOf = (fieldName) => yamlDocument.getIn(["waypoints", index, fieldName], true);
   const radius = "arrival_radius_m" in entry ? readNumber(entry["arrival_radius_m"], nodeOf("arrival_radius_m"), `${prefix}.arrival_radius_m`) : 0;
   if (radius < 0) throw new WaypointFileProblem(`${prefix}.arrival_radius_m は 0 以上でなければなりません`);
@@ -162,6 +182,7 @@ function readEntry(entry: unknown, yamlDocument: Document, index: number): Waypo
 
 function readDocument(document: unknown, yamlDocument: Document): readonly Waypoint[] {
   if (!isEntry(document)) throw new WaypointFileProblem("トップレベルは辞書でなければなりません");
+  rejectMergeKey(yamlDocument.contents, yamlDocument, "トップレベル");
   const frame = "frame_id" in document ? document["frame_id"] : unsupportedFrame;
   if (frame !== unsupportedFrame) throw new WaypointFileProblem(`frame_id は ${unsupportedFrame} のみ対応: ${describeValue(frame)}`);
   const entries = document["waypoints"];

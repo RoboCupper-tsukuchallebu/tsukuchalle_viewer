@@ -209,3 +209,35 @@ describe("parseWaypointsYaml: 別名が多すぎる文書", () => {
     expect(readReason(lines.join("\n"))).toMatch(/YAML として読めません/);
   });
 });
+
+describe("parseWaypointsYaml: `<<` の併合は断る（yaml は併合せず黙って読み飛ばし、lightnav の PyYAML は併合するため）", () => {
+  it("点の辞書で `<<` を使えば断る（lightnav では WAIT 5 秒、ビューアでは PASS になる）", () => {
+    const base = "base: &b {arrival_action: 2, wait_s: 5.0}\n";
+    expect(readReason(`${base}waypoints:\n- {x: 1.0, y: 1.0, <<: *b}\n`)).toMatch(/waypoints\[0\].*<</);
+    expect(readReason(`${base}waypoints:\n- x: 1.0\n  y: 1.0\n  <<: [*b]\n`)).toMatch(/waypoints\[0\].*<</);
+  });
+
+  it("2 点目以降の `<<` も断る（到達半径を渡す形）", () => {
+    const text = "r: &r {arrival_radius_m: 0.8}\nwaypoints:\n- {x: 1.0, y: 1.0}\n- {x: 2.0, y: 2.0, <<: *r}\n";
+    expect(readReason(text)).toMatch(/waypoints\[1\].*<</);
+  });
+
+  it("最上位の `<<` も断る（frame_id: odom を渡す形）", () => {
+    const text = "o: &o {frame_id: odom}\n<<: *o\nwaypoints:\n- {x: 1.0, y: 1.0}\n";
+    expect(readReason(text)).toMatch(/トップレベル.*<</);
+  });
+
+  it("引用符つきの '<<' のキーも断る（読み方が違い得る形は受けない）", () => {
+    expect(readReason("waypoints:\n- {x: 1.0, y: 1.0, '<<': {wait_s: 5.0}}\n")).toMatch(/waypoints\[0\].*<</);
+  });
+
+  it("点が別名（*p）で、その辞書に `<<` があっても断る", () => {
+    const text = "b: &b {arrival_action: 2, wait_s: 5.0}\np: &p {x: 1.0, y: 1.0, <<: *b}\nwaypoints:\n- *p\n";
+    expect(readReason(text)).toMatch(/waypoints\[0\].*<</);
+  });
+
+  it("%YAML 1.1 の指示子があっても、`<<` があれば断る", () => {
+    const text = "%YAML 1.1\n---\nbase: &b {arrival_action: 2, wait_s: 5.0}\nwaypoints:\n- {x: 1.0, y: 1.0, <<: *b}\n";
+    expect(parseWaypointsYaml(text).isValid).toBe(false);
+  });
+});
