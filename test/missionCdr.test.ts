@@ -4,7 +4,12 @@ import { cancelRequest, cancelSchema, goalBytes, goalSchema, resultRequest, resu
 
 test("ROS で生成した要求と応答の CDR", () => {
   expect(createCdrEncoder(uuidDefinition)({ goal_id: { uuid } })).toEqual(resultRequest);
-  const goal = { goal_id: { uuid }, goal: { waypoints: [{ x: 1, y: 2, arrival_radius_m: 0.5 }], start_index: 0 } };
+  // rclpy（lightnav_msgs の PR #131 のあと）で作った goal: 1 点目は待つ（5 秒）・向き合わせ（1.5 rad）、2 点目は既定。
+  const defaults = { profile: "", arrival_action: 0, wait_s: 0, align_heading: false, heading_rad: 0 };
+  const goal = { goal_id: { uuid }, goal: { waypoints: [
+    { x: 1, y: 2, arrival_radius_m: 0.5, profile: "", arrival_action: 2, wait_s: 5, align_heading: true, heading_rad: 1.5 },
+    { x: 3, y: 4, arrival_radius_m: 0, ...defaults },
+  ], start_index: 0 } };
   const encodedGoal = createCdrEncoder(goalSchema)(goal);
   // CDR のパディングは未定義で、ROS はゼロ以外の値を出す場合がある。
   expect([...encodedGoal.slice(0, 24), ...encodedGoal.slice(28)]).toEqual([...goalBytes.slice(0, 24), ...goalBytes.slice(28)]);

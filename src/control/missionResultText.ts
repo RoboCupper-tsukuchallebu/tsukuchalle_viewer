@@ -23,9 +23,24 @@ export function missionFeedback(value: unknown): Record<string, unknown> {
   return record(value);
 }
 
+/**
+ * feedback の state（lightnav の mission_logic.MissionState）のうち、画面で意味を添えるもの。
+ * ALIGNING は、向き合わせ（lightnav がまだ未対応）が入ったときの状態の名前として備える（今の lightnav の feedback には出ない）。
+ */
+const stateDescriptions: Readonly<Record<string, string>> = {
+  PAUSED: "一時停止中",
+  WAITING: "到着した点で待機中",
+  ALIGNING: "向きを合わせ中",
+};
+
+function describeState(state: string): string {
+  const description = stateDescriptions[state];
+  return description === undefined ? state : `${state}（${description}）`;
+}
+
 export function missionFeedbackText(value: unknown): string {
   const feedback = missionFeedback(value);
-  const state = typeof feedback["state"] === "string" ? feedback["state"] : "不明";
+  const state = typeof feedback["state"] === "string" ? describeState(feedback["state"]) : "不明";
   const index = typeof feedback["current_waypoint_index"] === "number" ? feedback["current_waypoint_index"] : "不明";
   const distance = typeof feedback["distance_to_waypoint_m"] === "number" ? `${feedback["distance_to_waypoint_m"].toFixed(2)} m` : "不明";
   const blocked = feedback["is_blocked"] === true ? "あり" : feedback["is_blocked"] === false ? "なし" : "不明";

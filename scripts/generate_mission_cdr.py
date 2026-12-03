@@ -16,7 +16,14 @@ messages = {
     "resultRequest": FollowWaypoints.Impl.GetResultService.Request(goal_id=uuid),
     "goalBytes": FollowWaypoints.Impl.SendGoalService.Request(
         goal_id=uuid,
-        goal=FollowWaypoints.Goal(waypoints=[Waypoint(x=1.0, y=2.0, arrival_radius_m=0.5)], start_index=0),
+        goal=FollowWaypoints.Goal(
+            waypoints=[
+                # 到着時の行動の欄（Issue #108、lightnav_msgs の ARRIVAL_WAIT = 2）をすべて既定以外にした点と、既定の点。
+                Waypoint(x=1.0, y=2.0, arrival_radius_m=0.5, profile="", arrival_action=2, wait_s=5.0, align_heading=True, heading_rad=1.5),
+                Waypoint(x=3.0, y=4.0, arrival_radius_m=0.0),
+            ],
+            start_index=0,
+        ),
     ),
     "resultResponse": FollowWaypoints.Impl.GetResultService.Response(
         status=6, result=FollowWaypoints.Result(success=False, message="fail", reached_count=2),

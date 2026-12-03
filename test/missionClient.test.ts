@@ -7,7 +7,20 @@ describe("mission requests", () => {
     const first = createGoal(points); const second = createGoal(points);
     expect(first.goal_id.uuid).toHaveLength(16);
     expect(first.goal_id.uuid).not.toEqual(second.goal_id.uuid);
-    expect(first.goal).toEqual({ waypoints: points, start_index: 0 });
+    // lightnav_msgs/Waypoint の全欄を、省略した欄は既定の値（通過・待たない・向きなし）で埋めて送る。
+    const defaults = { profile: "", arrival_action: 0, wait_s: 0, align_heading: false, heading_rad: 0 };
+    expect(first.goal).toEqual({ waypoints: points.map((point) => ({ ...point, ...defaults })), start_index: 0 });
+  });
+  test("到着時の行動の欄はそのまま goal に入る（行動・待つ秒数）", () => {
+    const goal = createGoal([{ x: 1, y: 2, arrival_radius_m: 0, arrival_action: 2, wait_s: 5 }, { x: 3, y: 4, arrival_radius_m: 0, arrival_action: 3 }]);
+    expect(goal.goal.waypoints.map((point) => [point.arrival_action, point.wait_s])).toEqual([[2, 5], [3, 0]]);
+  });
+  test("lightnav が拒否する goal は、作らずに理由を出す（範囲外の待ち秒・未対応の向き合わせ・MANUAL・profile）", () => {
+    expect(() => createGoal([{ x: 0, y: 0, arrival_radius_m: 0, arrival_action: 2, wait_s: 601 }])).toThrow(/1 番目: wait_s/);
+    expect(() => createGoal([{ x: 0, y: 0, arrival_radius_m: 0, arrival_action: 1, align_heading: true, heading_rad: 1 }])).toThrow(/align_heading は未対応/);
+    expect(() => createGoal([{ x: 0, y: 0, arrival_radius_m: 0, align_heading: true, heading_rad: 1 }])).toThrow(/両立しません/);
+    expect(() => createGoal([{ x: 0, y: 0, arrival_radius_m: 0, arrival_action: 4 }])).toThrow(/MANUAL/);
+    expect(() => createGoal([{ x: 0, y: 0, arrival_radius_m: 0, profile: "narrow" }])).toThrow(/profile/);
   });
   test("空と不正な値は拒否する", () => {
     expect(() => createGoal([])).toThrow();
