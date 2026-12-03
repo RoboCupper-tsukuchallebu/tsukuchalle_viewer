@@ -1,6 +1,7 @@
 import { frameNames } from "../../config.ts";
 import type { Object3D } from "three";
 import type { CloudLayer } from "./cloudLayer.ts";
+import { gamepadWaypointLabel, type GamepadWaypointLayer } from "./gamepadWaypointLayer.ts";
 import { setObjectTransform } from "./frameTransform.ts";
 import { cloudLayers, pathLayers, type CloudLayerId, type PathLayerId } from "./layers.ts";
 import { displayedRobotPose, type Odometry } from "./robotPose.ts";
@@ -14,6 +15,7 @@ type RefreshInputs = {
   overlayGroup: Object3D;
   clouds: Map<CloudLayerId, CloudLayer>;
   paths: Map<PathLayerId, { frame: string; line: Object3D }>;
+  gamepadWaypoints: GamepadWaypointLayer;
   report: (key: string, reason: string) => void;
 };
 
@@ -30,6 +32,9 @@ export function refreshScene(inputs: RefreshInputs): void {
   }
   for (const [id, path] of inputs.paths) {
     apply(path.line, path.frame, id, pathLayers[id].label);
+  }
+  if (inputs.gamepadWaypoints.frame) {
+    apply(inputs.gamepadWaypoints.object, inputs.gamepadWaypoints.frame, "gamepadWaypoints", gamepadWaypointLabel);
   }
   apply(inputs.overlayGroup, frameNames.map, "overlay", "オーバーレイ");
   const pose = displayedRobotPose(transformTree, inputs.odometry, selectedFrame);

@@ -177,3 +177,34 @@ it("走行デバッグは閲覧用の接続だけで購読し、値を文字で�
   release();
   context.channelBinding.dispose();
 });
+
+it("ゲームパッドの waypoint は既定で ON で閲覧用の接続だけで購読し、OFF で購読を外し、書き込み用の接続には何も送らない（Issue #33）", () => {
+  vi.stubGlobal("Worker", FakeWorker);
+  const context = makeContext();
+  const writing = new FoxgloveClient({ url: "" });
+  const writingSubscribe = vi.spyOn(writing, "subscribeToTopic");
+  const writingCall = vi.spyOn(writing, "callService");
+  const releaseTopic = vi.fn();
+  const viewingSubscribe = vi.spyOn(context.connections.viewing, "subscribeToTopic").mockReturnValue(releaseTopic);
+  const container = document.createElement("div");
+  const release = mountPanel(container, { ...context, connections: { viewing: context.connections.viewing, writing } });
+  const gamepadWaypoints = findSwitch(container, "ゲームパッドの waypoint を表示");
+
+  expect(gamepadWaypoints.checked).toBe(true);
+  expect(viewingSubscribe.mock.calls.map(([topic]) => topic)).toContain(topicNames.gamepadWaypoints);
+  const subscribedCountAtMount = viewingSubscribe.mock.calls.length;
+  const releasedCountAtMount = releaseTopic.mock.calls.length;
+
+  gamepadWaypoints.checked = false;
+  gamepadWaypoints.dispatchEvent(new Event("change"));
+  expect(releaseTopic).toHaveBeenCalledTimes(releasedCountAtMount + 1);
+
+  gamepadWaypoints.checked = true;
+  gamepadWaypoints.dispatchEvent(new Event("change"));
+  expect(viewingSubscribe).toHaveBeenCalledTimes(subscribedCountAtMount + 1);
+  expect(viewingSubscribe.mock.calls.at(-1)?.[0]).toBe(topicNames.gamepadWaypoints);
+  expect(writingSubscribe).not.toHaveBeenCalled();
+  expect(writingCall).not.toHaveBeenCalled();
+  release();
+  context.channelBinding.dispose();
+});

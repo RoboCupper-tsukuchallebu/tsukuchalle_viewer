@@ -13,6 +13,8 @@ import { createObstacleLayer } from "./obstacleLayer.ts";
 import { createObstacleController } from "./obstacleController.ts";
 import { setObjectTransform } from "./frameTransform.ts";
 import { createPathLayer } from "./pathLayer.ts";
+import { createGamepadWaypointLayer } from "./gamepadWaypointLayer.ts";
+import { createGamepadWaypointController } from "./gamepadWaypointController.ts";
 import { createNavigationDebugLayer, placementReasons, type Placement } from "./navigationDebugLayer.ts";
 import { createNavigationDebugController } from "./navigationDebugController.ts";
 import { createScene } from "./sceneSetup.ts";
@@ -61,6 +63,7 @@ export const mountPanel: MountPanel = (container, context) => {
   let odometry: Odometry | undefined;
   const obstacles = createObstacleLayer(scene);
   const pathLayer = createPathLayer(scene, report);
+  const gamepadWaypoints = createGamepadWaypointLayer(scene);
   const navigationDebug = createNavigationDebugLayer(scene);
   const refresh = () => {
     const robotHeight = robotHeightInMap(transformTree, Date.now());
@@ -75,6 +78,7 @@ export const mountPanel: MountPanel = (container, context) => {
       overlayGroup,
       clouds: clouds.layers,
       paths: pathLayer.paths,
+      gamepadWaypoints,
       report,
     });
   };
@@ -97,6 +101,7 @@ export const mountPanel: MountPanel = (container, context) => {
   const clouds = createCloudController(scene, context, form, report, refresh);
   // 既定で ON のスイッチは作った時点で購読を始め、refresh が clouds を読むので clouds の後に作る。
   releases.push(createObstacleController(context, form, obstacles, refresh, report));
+  releases.push(createGamepadWaypointController(context, form, gamepadWaypoints, refresh, report));
   releases.push(createNavigationDebugController(context, form, navigationDebug, refresh, report));
   releases.push(subscribeTransforms(context, transformTree, report, () => { frameSelection.update(); }));
   frameSelection.update();

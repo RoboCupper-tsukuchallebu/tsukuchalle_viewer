@@ -168,6 +168,17 @@ lightnav_sim と書き込み用 bridge を起動し、点群を購読したま�
 
 走行経路（`/lightnav/path`）には、`waypoint_indices` が指す点に紫の印を出します（スイッチに関係なく）。ローカルの占有グリッドとゾーンは「障害物を表示」で出ます（TF で base_footprint から表示フレームへ動かします）。走行デバッグが入っていて base_footprint（または base_link）の TF が引けないときは、占有グリッド・ゾーン・回避の候補を `/lightnav/pose` の位置と向きで置き、状態の行に「/lightnav/pose で置いています」と出します。controller も `/lightnav/pose` と base_footprint の local_grid を組み合わせて判定するので、同じ重ね方になります。
 
+#### ゲームパッドの waypoint の表示（3D パネル）
+
+「ゲームパッドの waypoint を表示」（既定で ON）が入っていると、閲覧用の接続で `/lightnav/gamepad_waypoints`（`nav_msgs/Path`、reliable + transient_local、frame `map`。lightnav の `gamepad-waypoints` サービスが出す）を購読し、3D に出します（Issue #33）。書き込み用の接続には何も送りません。
+
+- 各点に黄緑の印と番号（1 始まり。画面上の大きさは一定）を出し、黄緑の線で順につなぎます。走行経路（黄）・軌跡（水色）・走行経路の waypoint の印（紫）とは別の色です。
+- 登録・取り消しのたびに全点が出し直されるので、表示は届いた Path の点数に合わせて作り直します。空の Path（0 点）なら何も出しません。
+- transient_local なので、購読した直後に最後の 1 通が届きます。届かない（サービスが止まっている）ときは何も出さず、エラーにもしません。スイッチを入れ直したときも、ストアに残っている古い値は使わず、購読後に届いた値だけを出します。
+- 表示フレームへは、走行経路と同じく Path の frame（map）からの TF で動かします。TF が無いときは隠し、状態の行に理由を出します。
+- OFF にすると購読をやめ、点を消します。
+- Waypoints パネルへの取り込みと送信、YAML の読み込みはしません。
+
 その場で回り続けるときの見方の例: 追従が `BLOCKED`・層が `LAYER_AVOID` で、`/cmd_vel_raw` が「その場旋回」、回避の候補がすべて赤なら、controller が実行可能な弧を見つけられていません。却下の理由と、障害物の行（stop・slow の占有、古い入力）、赤いセルの位置を見比べます。
 
 ### 手動走行の最大の速さ（パラメータのタブ）

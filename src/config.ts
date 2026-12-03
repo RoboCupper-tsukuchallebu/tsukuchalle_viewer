@@ -14,6 +14,8 @@ export const topicNames = {
   savedMap: "/lightnav/localization/map_cloud",
   savedTrajectory: "/lightnav/localization/path",
   missionPath: "/lightnav/path",
+  // ゲームパッドで登録した waypoint（nav_msgs/Path、transient_local、frame map。lightnav Issue #109）。閲覧用の接続で購読するだけ。
+  gamepadWaypoints: "/lightnav/gamepad_waypoints",
   // 走行のデバッグ表示（閲覧用の接続で購読するだけ）
   navigationPose: "/lightnav/pose",
   commandVelocity: "/cmd_vel",
