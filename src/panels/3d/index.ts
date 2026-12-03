@@ -93,10 +93,11 @@ export const mountPanel: MountPanel = (container, context) => {
   };
   const frameSelection = createFrameSelection(select, transformTree, refresh, isInitialPoseMode);
   releases.push(onInitialPoseModeChange(() => { frameSelection.update(); }));
-  releases.push(createObstacleController(context, form, obstacles, refresh, report));
-  releases.push(createNavigationDebugController(context, form, navigationDebug, refresh, report));
   obstacles.clear();
   const clouds = createCloudController(scene, context, form, report, refresh);
+  // 既定で ON のスイッチは作った時点で購読を始め、refresh が clouds を読むので clouds の後に作る。
+  releases.push(createObstacleController(context, form, obstacles, refresh, report));
+  releases.push(createNavigationDebugController(context, form, navigationDebug, refresh, report));
   releases.push(subscribeTransforms(context, transformTree, report, () => { frameSelection.update(); }));
   frameSelection.update();
   releases.push(

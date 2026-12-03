@@ -89,7 +89,8 @@ export function createObstacleController(context: PanelContext, form: ControlsFo
     report("obstacleTransform", "");
     report("obstacleZones", "");
   }
-  form.obstacle.onchange = () => {
+  /** 「障害物を表示」の状態に購読を合わせる。スイッチが変わったときと、起動時に既に ON のときに呼ぶ。 */
+  function applyObstacleSwitch(): void {
     disable();
     if (!form.obstacle.checked) return;
     form.obstacleStatus.hidden = false;
@@ -121,11 +122,13 @@ export function createObstacleController(context: PanelContext, form: ControlsFo
     releases.push(() => { client.unsubscribeParameterUpdates(parameterNames); });
     requestParameters();
     refresh();
-  };
+  }
+  form.obstacle.onchange = applyObstacleSwitch;
   form.unknownCells.onchange = () => { layer.redraw(form.unknownCells.checked); };
   form.zoneDimensions.forEach((input) => {
     input.onchange = () => { if (form.obstacle.checked) updateDimensions(); };
   });
+  if (form.obstacle.checked) applyObstacleSwitch();
   return () => {
     disable();
     layer.dispose();

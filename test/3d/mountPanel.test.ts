@@ -88,6 +88,63 @@ it("保存済みの静的 TF を読み、オーバーレイを開き直した場
   context.channelBinding.dispose();
 });
 
+function findSwitch(container: HTMLElement, labelPrefix: string): HTMLInputElement {
+  const checkbox = [...container.querySelectorAll("label")].find((label) => label.textContent.startsWith(labelPrefix))?.querySelector("input");
+  if (!checkbox) throw new Error(`${labelPrefix} のスイッチが無い`);
+  return checkbox;
+}
+
+it("マウント直後に走行デバッグ・障害物・不明セルが ON で、必要なトピックを購読している（ユーザー決定 2026-12-03）", () => {
+  vi.stubGlobal("Worker", FakeWorker);
+  const context = makeContext();
+  const viewingSubscribe = vi.spyOn(context.connections.viewing, "subscribeToTopic");
+  const container = document.createElement("div");
+  const release = mountPanel(container, context);
+
+  expect(findSwitch(container, "走行デバッグを表示").checked).toBe(true);
+  expect(findSwitch(container, "障害物を表示").checked).toBe(true);
+  expect(findSwitch(container, "不明セルを表示").checked).toBe(true);
+  expect(findSwitch(container, "velodyne を表示").checked).toBe(false);
+  const subscribed = viewingSubscribe.mock.calls.map(([topic]) => topic);
+  for (const topic of [
+    topicNames.localGrid, topicNames.obstacleStatus,
+    topicNames.navigationPose, topicNames.commandVelocity, topicNames.rawCommandVelocity, topicNames.followStatus, topicNames.arcCandidates,
+  ]) {
+    expect(subscribed).toContain(topic);
+  }
+  expect(container.querySelector<HTMLElement>(".navigation-debug-text")?.hidden).toBe(false);
+  release();
+  context.channelBinding.dispose();
+});
+
+it("3 つを OFF にすると購読を外し、ON に戻すと再び購読する", () => {
+  vi.stubGlobal("Worker", FakeWorker);
+  const context = makeContext();
+  const releaseTopic = vi.fn();
+  const viewingSubscribe = vi.spyOn(context.connections.viewing, "subscribeToTopic").mockReturnValue(releaseTopic);
+  const container = document.createElement("div");
+  const release = mountPanel(container, context);
+  const navigationDebug = findSwitch(container, "走行デバッグを表示");
+  const obstacle = findSwitch(container, "障害物を表示");
+  const toggledTopicCount = 2 + 6; // 障害物（local_grid・obstacle status）と走行デバッグ（6 トピック）
+  const subscribedCountAtMount = viewingSubscribe.mock.calls.length;
+
+  navigationDebug.checked = false;
+  navigationDebug.dispatchEvent(new Event("change"));
+  obstacle.checked = false;
+  obstacle.dispatchEvent(new Event("change"));
+  expect(releaseTopic).toHaveBeenCalledTimes(toggledTopicCount);
+  expect(container.querySelector<HTMLElement>(".navigation-debug-text")?.hidden).toBe(true);
+
+  navigationDebug.checked = true;
+  navigationDebug.dispatchEvent(new Event("change"));
+  obstacle.checked = true;
+  obstacle.dispatchEvent(new Event("change"));
+  expect(viewingSubscribe).toHaveBeenCalledTimes(subscribedCountAtMount + toggledTopicCount);
+  release();
+  context.channelBinding.dispose();
+});
+
 it("走行デバッグは閲覧用の接続だけで購読し、値を文字で出し、書き込み用の接続には何も送らない", () => {
   vi.stubGlobal("Worker", FakeWorker);
   const context = makeContext();
@@ -97,11 +154,8 @@ it("走行デバッグは閲覧用の接続だけで購読し、値を文字で�
   const viewingSubscribe = vi.spyOn(context.connections.viewing, "subscribeToTopic");
   const container = document.createElement("div");
   const release = mountPanel(container, { ...context, connections: { viewing: context.connections.viewing, writing } });
-  const checkbox = [...container.querySelectorAll("label")].find((label) => label.textContent.startsWith("走行デバッグを表示"))?.querySelector("input");
-  if (!checkbox) throw new Error("走行デバッグのスイッチが無い");
+  const checkbox = findSwitch(container, "走行デバッグを表示");
 
-  checkbox.checked = true;
-  checkbox.dispatchEvent(new Event("change"));
   context.topicStore.put(topicNames.followStatus, {
     state: 4, active_layer: 1, path_deviation_m: 0.1, remaining_distance_m: 2, commanded_linear_mps: 0, commanded_angular_rps: 0.8, is_stuck: false,
   }, 0n);

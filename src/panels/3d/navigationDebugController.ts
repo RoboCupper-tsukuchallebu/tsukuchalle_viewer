@@ -100,10 +100,13 @@ export function createNavigationDebugController(
     renderText();
     refresh();
   }
-  form.navigationDebug.onchange = () => {
+  /** 「走行デバッグを表示」の状態に購読を合わせる。スイッチが変わったときと、起動時に既に ON のときに呼ぶ。 */
+  function applyNavigationDebugSwitch(): void {
     disable();
     if (form.navigationDebug.checked) enable();
-  };
+  }
+  form.navigationDebug.onchange = applyNavigationDebugSwitch;
+  if (form.navigationDebug.checked) applyNavigationDebugSwitch();
   return () => {
     disable();
     layer.dispose();
