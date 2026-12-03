@@ -119,3 +119,93 @@ describe("parseWaypointsYaml: 断る形（取り込まず、理由を出す）",
     expect(readReason(`# ${"x".repeat(1024 * 1024)}\nwaypoints:\n- {x: 1, y: 2}\n`)).toMatch(/大きすぎ/);
   });
 });
+
+describe("parseWaypointsYaml: lightnav（PyYAML、YAML 1.1）と値が違い得る数の書き方は断る", () => {
+  const point = (fields: string) => `waypoints:\n- {${fields}}\n`;
+
+  it("lightnav の yaml.safe_dump が書く数の形は読む", () => {
+    const points = readPoints([
+      "waypoints:",
+      "- {x: 1.0e-07, y: -0.0, arrival_radius_m: 3, yaw: 1.0e+16, stamp: 1764000000.5, position_std_m: 0.04}",
+      "- {x: +3, y: 0, arrival_action: 2, wait_s: 5.0}",
+      "",
+    ].join("\n"));
+
+    expect(points).toEqual([
+      { x: 1e-7, y: -0, arrival_radius_m: 3 },
+      { x: 3, y: 0, arrival_radius_m: 0, arrival_action: 2, wait_s: 5 },
+    ]);
+  });
+
+  it("0 で始まる整数（PyYAML は 8 進数として読む: 010 は 8）", () => {
+    expect(readReason(point("x: 010, y: 1.0"))).toMatch(/waypoints\[0\]\.x は 10 進.*"010"/);
+    expect(readReason(point("x: 1.0, y: -07"))).toMatch(/waypoints\[0\]\.y は 10 進/);
+  });
+
+  it("0o・0x・0b の整数、小数点の無い指数、符号の無い指数、符号つきの .5", () => {
+    expect(readReason(point("x: 0o17, y: 1.0"))).toMatch(/waypoints\[0\]\.x は 10 進/);
+    expect(readReason(point("x: 0x10, y: 1.0"))).toMatch(/waypoints\[0\]\.x は 10 進/);
+    expect(readReason(point("x: 1e-7, y: 1.0"))).toMatch(/waypoints\[0\]\.x は/);
+    expect(readReason(point("x: 1.0e7, y: 1.0"))).toMatch(/waypoints\[0\]\.x は 10 進/);
+    expect(readReason(point("x: -.5, y: 1.0"))).toMatch(/waypoints\[0\]\.x は 10 進/);
+  });
+
+  it("到達半径・待つ秒数・向きにも同じ検査をかける", () => {
+    expect(readReason(point("x: 1.0, y: 1.0, arrival_radius_m: 010"))).toMatch(/arrival_radius_m は 10 進/);
+    expect(readReason(point("x: 1.0, y: 1.0, arrival_action: wait, wait_s: 010"))).toMatch(/wait_s は 10 進/);
+    expect(readReason(point("x: 1.0, y: 1.0, arrival_action: stop, align_heading: true, heading_rad: 0x1"))).toMatch(/heading_rad は 10 進/);
+  });
+
+  it("arrival_action の数は整数の書き方だけ（2.0 は PyYAML では float なので lightnav が断る）", () => {
+    expect(readReason(point("x: 1.0, y: 1.0, arrival_action: 2.0"))).toMatch(/arrival_action は/);
+    expect(readReason(point("x: 1.0, y: 1.0, arrival_action: 02"))).toMatch(/arrival_action は/);
+  });
+
+  it("数の欄が別名（*a）なら断る（元の書き方を確かめられないため）", () => {
+    expect(readReason("a: &a 1.0\nwaypoints:\n- {x: *a, y: 1.0}\n")).toMatch(/waypoints\[0\]\.x/);
+  });
+
+  it("重複したキー、複数の文書、解決できないタグは断る", () => {
+    expect(readReason(point("x: 1.0, x: 2.0, y: 1.0"))).toMatch(/YAML として読めません/);
+    expect(readReason("waypoints:\n- {x: 1.0, y: 1.0}\n---\nwaypoints: []\n")).toMatch(/YAML として読めません/);
+    expect(readReason(point("x: !!float 1, y: 1.0"))).toMatch(/タグ|YAML/);
+    expect(readReason(point("x: 1.0, y: 1.0, profile: !foo x"))).toMatch(/タグ|YAML/);
+  });
+
+  it("profile は、PyYAML が文字列以外として読む書き方を断る（引用符で囲めば読む）", () => {
+    for (const value of ["yes", "off", "1_000", "1:30", "0b1", "2001-01-01", "-x"]) {
+      expect(readReason(point(`x: 1.0, y: 1.0, arrival_action: manual, profile: ${value}`))).toMatch(/profile/);
+    }
+    expect(readPoints(point("x: 1.0, y: 1.0, arrival_action: manual, profile: 'yes'"))).toEqual([
+      { x: 1, y: 1, arrival_radius_m: 0, arrival_action: 4, profile: "yes" },
+    ]);
+    expect(readPoints(point("x: 1.0, y: 1.0, arrival_action: manual, profile: narrow_2-a"))).toEqual([
+      { x: 1, y: 1, arrival_radius_m: 0, arrival_action: 4, profile: "narrow_2-a" },
+    ]);
+  });
+});
+
+describe("parseWaypointsYaml: yaw・stamp・position_std_m は lightnav と同じく、null でなければ有限の数か調べる", () => {
+  it("数でない・有限でない・10 進でない値は断る", () => {
+    expect(readReason("waypoints:\n- {x: 1.0, y: 1.0, yaw: abc}\n")).toMatch(/waypoints\[0\]\.yaw は数値/);
+    expect(readReason("waypoints:\n- {x: 1.0, y: 1.0, stamp: .nan}\n")).toMatch(/waypoints\[0\]\.stamp は有限/);
+    expect(readReason("waypoints:\n- {x: 1.0, y: 1.0, position_std_m: true}\n")).toMatch(/waypoints\[0\]\.position_std_m は数値/);
+    expect(readReason("waypoints:\n- {x: 1.0, y: 1.0, yaw: 010}\n")).toMatch(/waypoints\[0\]\.yaw は 10 進/);
+  });
+
+  it("null・~・空は読み飛ばす（値は一覧の点に入れない）", () => {
+    expect(readPoints("waypoints:\n- {x: 1.0, y: 1.0, yaw: null, stamp: ~, position_std_m: }\n")).toEqual([
+      { x: 1, y: 1, arrival_radius_m: 0 },
+    ]);
+  });
+});
+
+describe("parseWaypointsYaml: 別名が多すぎる文書", () => {
+  it("例外を投げず、理由を返して断る", () => {
+    const lines = ["a: &a [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]"];
+    for (let level = 1; level <= 6; level += 1) lines.push(`l${level}: &l${level} [${Array(10).fill(level === 1 ? "*a" : `*l${level - 1}`).join(", ")}]`);
+    lines.push("waypoints:\n- {x: 1.0, y: 1.0}\n");
+
+    expect(readReason(lines.join("\n"))).toMatch(/YAML として読めません/);
+  });
+});

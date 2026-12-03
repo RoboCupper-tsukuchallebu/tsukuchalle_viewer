@@ -174,8 +174,8 @@ waypoints:
 
 「YAML ファイルから読み込む」（ブラウザのファイル）と、「ロボットの waypoint」の「一覧を読み込む」→ 選んで「選んだファイルを取り込む」（ロボット PC の `data/waypoints/`。service-manager の読み取り専用 API、次の節）は、同じ検査を通して**一覧を置き換えます**（追記ではありません）。
 
-- 検査は lightnav の `parse_waypoints_document` と同じです。`frame_id` は `map` だけ（無ければ `map`）、`waypoints` は 1 点以上の配列、`x`・`y`・`arrival_radius_m`（0 以上）は有限の数、到着時の行動の欄は契約どおり。合わなければ取り込まず、画面に理由を出します（何番目の欄かを含む）。
-- 知らない欄（`yaw`・`stamp`・`position_std_m`・`recorded_with` など）は読み飛ばします。将来 lightnav が欄を増やしても、読み込みは壊れません。
+- 検査は lightnav の `parse_waypoints_document` に合わせています。`frame_id` は `map` だけ（無ければ `map`）、`waypoints` は 1 点以上の配列、`x`・`y`・`arrival_radius_m`（0 以上）は有限の数、到着時の行動の欄は契約どおり。`yaw`・`stamp`・`position_std_m` は、lightnav と同じく、null でなければ有限の数かを調べます（値は一覧の点には持たせません）。合わなければ取り込まず、画面に理由を出します（何番目の欄かを含む）。lightnav が読み込みで断るファイルは、ここでも断ります。逆に、lightnav が読めてもここでは断る書き方があります（次の YAML の版の注意）。
+- 知らない欄（`recorded_with`・`correction_m`・`flagged` など）は読み飛ばします。将来 lightnav が欄を増やしても、読み込みは壊れません。
 - 一覧に点があるときは、置き換える前に確認の画面を出します。確認している間に一覧が変わったときは、取り込みません。
 - 取り込みは一覧を置き換えるだけで、mission には送りません。送るには、これまでどおり「mission に送信」の確認を通します。
 - 読み込みには npm の `yaml`（eemeli/yaml、ISC、2.9.1 に固定）を使います。サイズは 1 MiB まで。
@@ -192,7 +192,12 @@ waypoints:
 - goal は `lightnav_msgs/Waypoint` の全欄（`profile`・`arrival_action`・`wait_s`・`align_heading`・`heading_rad` を含む）で組みます。bridge が広告した Waypoint の型に、これらの欄が無い（古い lightnav）と、欄が黙って落ちて「通過」で走るのを避けるため、送らずに断ります（lightnav を更新してください）。型との一致は `test/fixtures/missionCdr.json`（lightnav の PR #131 のあとの型で rclpy が作ったバイト列）と `test/fixtures/bridgeMissionSchemas.ts` で固定しています。
 - **デプロイの順番**: 送信の照合を厳密にしたので、古い lightnav（Issue #108 の PR #131 より前）につなぐと、既定の点だけの goal も含めて送れません（理由は画面に出ます）。lightnav を先に（または同時に）更新してください。
 - 書き込み用 bridge の許可リスト（tsukuchalle_description の `config/foxglove_bridge_write.yaml`）は、サービスの名前（`send_goal`・`cancel_goal`・`get_result`・`pause`・`resume`）で許可していて、Waypoint の欄には依存しないので、変更は要りません。
-- YAML は YAML 1.2 として読みます（`yaml` の既定）。lightnav の PyYAML は YAML 1.1 なので、手で書いたファイルで `yes` / `no` や `1e-7` の扱いが違うことがあります（`align_heading: yes` は、ここでは文字列として断ります）。`yaml.safe_dump` が書いたファイルでは差は出ません。
+- YAML は YAML 1.2 として読みます（`yaml` の既定）。lightnav の PyYAML は YAML 1.1 なので、同じ文字でも値が違うことがあります（たとえば `x: 010` は、YAML 1.2 では 10、PyYAML では 8 進数の 8）。取り込んだ点はそのまま送れるので、送ったときに位置が変わらないよう、両方で同じ値になる書き方だけを受けます。`yaml.safe_dump` が書いたファイル（`1.0e-07` などを含む）は、すべて読めます。
+  - 数の欄（`x`・`y`・`arrival_radius_m`・`wait_s`・`heading_rad`・`yaw`・`stamp`・`position_std_m`）は、10 進の書き方だけ: `3`、`-2`、`+3`、`1.5`、`1.0e-07`。0 で始まる整数（`010`）、`0x`・`0o`・`0b`、`_` や `:` を含む数、小数点の無い指数（`1e-7`）、指数の符号の無いもの（`1.0e7`）、`.5`・`-.5`・`1.` は断ります（PyYAML では値が違うか、文字列になるか、確かめていない形です）。別名（`*a`）の数も断ります。
+  - `arrival_action` の数は整数の書き方だけ（`2.0` は PyYAML では小数なので lightnav が断ります）。名前（`wait` など）はこれまでどおりです。
+  - `profile` は、引用符の無いときは英字か `_` で始まり、英数字・`_`・`-` だけで、`yes`・`no`・`on`・`off`・`true`・`false`・`null`（大文字を含む）でない形だけ。それ以外は引用符で囲んでください（`profile: 'yes'`）。
+  - `align_heading: yes` / `off` は、ここでは文字列として断ります（`true` / `false` と書いてください）。
+  - 重複したキー、複数の文書（`---`）、解決できないタグ（`!!float 1`・`!foo`）、`<<` による併合は断ります。
 - mission の feedback の `state` は、`WAITING`（到着した点で待機中）と `PAUSED`（一時停止中）に説明を添えて表示します。`ALIGNING` は、向き合わせが入ったときのために備えた表示です（今の lightnav の feedback には出ません）。
 
 書き込みスイッチを有効にし、「mission に送信」から内容と注意を確認して送信します。スイッチは再読み込みすると無効に戻ります。確認画面では Enter で送信されません。
