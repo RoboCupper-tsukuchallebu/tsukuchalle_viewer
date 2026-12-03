@@ -187,9 +187,9 @@ waypoints:
 
 - 意味は lightnav の `Waypoint.msg` と `lightnav_mission` の README に合わせています。通過 = 止まらず次の区間へ、止まる = 止まってすぐ次へ、待つ = 止まって `wait_s` 秒待つ、一時停止 = 止まって PAUSED（既存の「再開」で次へ）。**最後の点の「通過」は、lightnav では「止まる」として動きます**（送信の確認画面にも出します）。
 - 送る前に、lightnav の `find_waypoint_problem` と `find_unsupported_feature` と同じ検査をします。不正な点（待つ秒数が範囲外、通過と向き合わせの組み合わせなど）があると、確認の画面も出さず、送らずに理由（何番目か）を出します。
-- **向き合わせ（`align_heading`）は、今の lightnav が送信時に拒否します**（controller にその場で向きを合わせるモードが無いため）。画面で設定でき、YAML の保存・読み込みでも保ちますが、送るときは「未対応」と出して送りません。lightnav が対応したら、`src/control/waypointArrival.ts` の `findUnsupportedFeature` から外します。
-- MANUAL（手動区間）と `profile` も lightnav がまだ拒否するので、選択肢には出していません。YAML から読んだ点にあれば、一覧に表示して、送れない旨を出します。
-- goal は `lightnav_msgs/Waypoint` の全欄（`profile`・`arrival_action`・`wait_s`・`align_heading`・`heading_rad` を含む）で組みます。bridge が広告した Waypoint の型に、これらの欄が無い（古い lightnav）と、欄が黙って落ちて「通過」で走るのを避けるため、送らずに断ります（lightnav を更新してください）。型との一致は `test/fixtures/missionCdr.json`（lightnav の PR #131 のあとの型で rclpy が作ったバイト列）と `test/fixtures/bridgeMissionSchemas.ts` で固定しています。
+- **向き合わせ（`align_heading`）は送れます**（lightnav の PR #132 のあと）。点に着いて止まったら、lightnav の controller がその場で回って `heading_rad`（map 座標系、rad）に向き合い、それから次の行動（待つ・一時停止・次の区間）へ進みます。**向きが合うまで回り続け、時間切れはありません**。障害物で止まっていても勝手に次へ進まず、feedback の `state` は `ALIGNING` のままです。通過と向き合わせの組み合わせは、最後の点でも lightnav が拒否するので、ビューアも送らずに理由を出します。PR #132 より前の lightnav に向き合わせの点を送ると、lightnav が goal を拒否します（`align_heading` の欄は型にあるので、ビューアでは気づけません。lightnav を先に更新してください）。
+- MANUAL（手動区間）と `profile` は lightnav がまだ拒否するので、選択肢には出していません。YAML から読んだ点にあれば、一覧に表示して、送れない旨を出します。
+- goal は `lightnav_msgs/Waypoint` の全欄（`profile`・`arrival_action`・`wait_s`・`align_heading`・`heading_rad` を含む）で組みます。bridge が広告した Waypoint の型に、これらの欄が無い（古い lightnav）と、欄が黙って落ちて「通過」で走るのを避けるため、送らずに断ります（lightnav を更新してください）。型との一致は `test/fixtures/missionCdr.json`（lightnav の PR #131 のあとの型で rclpy が作ったバイト列。PR #132 は Waypoint の欄を変えず、コメントだけなので作り直していません）と `test/fixtures/bridgeMissionSchemas.ts` で固定しています。
 - **デプロイの順番**: 送信の照合を厳密にしたので、古い lightnav（Issue #108 の PR #131 より前）につなぐと、既定の点だけの goal も含めて送れません（理由は画面に出ます）。lightnav を先に（または同時に）更新してください。
 - 書き込み用 bridge の許可リスト（tsukuchalle_description の `config/foxglove_bridge_write.yaml`）は、サービスの名前（`send_goal`・`cancel_goal`・`get_result`・`pause`・`resume`）で許可していて、Waypoint の欄には依存しないので、変更は要りません。
 - YAML は YAML 1.2 として読みます（`yaml` の既定）。lightnav の PyYAML は YAML 1.1 なので、同じ文字でも値が違うことがあります（たとえば `x: 010` は、YAML 1.2 では 10、PyYAML では 8 進数の 8）。取り込んだ点はそのまま送れるので、送ったときに位置が変わらないよう、両方で同じ値になる書き方だけを受けます。`yaml.safe_dump` が書いたファイル（`1.0e-07` などを含む）は、すべて読めます。
@@ -199,7 +199,7 @@ waypoints:
   - `align_heading: yes` / `off` は、ここでは文字列として断ります（`true` / `false` と書いてください）。
   - 重複したキー、複数の文書（`---`）、解決できないタグ（`!!float 1`・`!foo`）、`<<` による併合は断ります。
   - `<<` による併合は、最上位の辞書と各点の辞書に `<<` のキー（引用符つきの `'<<'` も）があれば断ります。`yaml`（YAML 1.2）は併合せず `<<` をただのキーとして黙って読み飛ばしますが、lightnav の PyYAML は併合するので、到着時の行動・到達半径・`frame_id` が lightnav と黙って違ってしまうためです。欄は直接書いてください。
-- mission の feedback の `state` は、`WAITING`（到着した点で待機中）と `PAUSED`（一時停止中）に説明を添えて表示します。`ALIGNING` は、向き合わせが入ったときのために備えた表示です（今の lightnav の feedback には出ません）。
+- mission の feedback の `state` は、`WAITING`（到着した点で待機中）と `PAUSED`（一時停止中）に説明を添えて表示します。`ALIGNING`（向き合わせ中）は「到着した点で向きを合わせています」と添えます。
 
 書き込みスイッチを有効にし、「mission に送信」から内容と注意を確認して送信します。スイッチは再読み込みすると無効に戻ります。確認画面では Enter で送信されません。
 

@@ -25,12 +25,13 @@ export function missionFeedback(value: unknown): Record<string, unknown> {
 
 /**
  * feedback の state（lightnav の mission_logic.MissionState）のうち、画面で意味を添えるもの。
- * ALIGNING は、向き合わせ（lightnav がまだ未対応）が入ったときの状態の名前として備える（今の lightnav の feedback には出ない）。
+ * ALIGNING は、到着した点で controller がその場で回って向き合わせをしている間の状態（lightnav の PR #132）。
+ * 向きが合うまで回り続け、時間切れは無い。障害物で止まっていても ALIGNING のままで、理由は follow_state に出る。
  */
 const stateDescriptions: Readonly<Record<string, string>> = {
   PAUSED: "一時停止中",
   WAITING: "到着した点で待機中",
-  ALIGNING: "向きを合わせ中",
+  ALIGNING: "到着した点で向きを合わせています",
 };
 
 function describeState(state: string): string {
