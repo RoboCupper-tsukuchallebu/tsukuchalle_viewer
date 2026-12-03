@@ -25,6 +25,8 @@ services:
       DRIVERS_DIR: ${DRIVERS_DIR:?set DRIVERS_DIR}
       LIGHTNAV_DIR: ${LIGHTNAV_DIR:?set LIGHTNAV_DIR}
       BAGS_DIR: ${BAGS_DIR:?set BAGS_DIR}
+      # waypoint の YAML を一覧・取得する API（Issue #39）が読む場所。既定は lightnav の compose が作る data/waypoints。
+      WAYPOINTS_DIR: ${WAYPOINTS_DIR:-${LIGHTNAV_DIR}/data/waypoints}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${DRIVERS_DIR}:${DRIVERS_DIR}:ro
@@ -32,4 +34,12 @@ services:
       # 画面からの保存（Issue #27）は robot.local.yaml を書く（robot.yaml は書かない）。config ディレクトリだけを書き込み可にする（robot.local.yaml とその写しを作るため）。
       - ${LIGHTNAV_DIR}/config:${LIGHTNAV_DIR}/config:rw
       - ${BAGS_DIR}:${BAGS_DIR}:ro
+      # waypoint の YAML は読むだけ（Issue #39）。create_host_path: false は、無いときに root 所有で作らないため
+      # （lightnav は一般ユーザーで動き、gamepad_waypoints が書けなくなる）。無ければ起動が止まるので、先に mkdir -p しておく（README）。
+      - type: bind
+        source: ${WAYPOINTS_DIR:-${LIGHTNAV_DIR}/data/waypoints}
+        target: ${WAYPOINTS_DIR:-${LIGHTNAV_DIR}/data/waypoints}
+        read_only: true
+        bind:
+          create_host_path: false
     restart: unless-stopped

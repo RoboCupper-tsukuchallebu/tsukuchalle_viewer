@@ -20,12 +20,21 @@ import nav_config
 IDS = {"drive", "teleop", "joy", "mux", "nav", "localization", "bag_record"}
 LOCALIZATION_ID = "localization"
 NAV_ID = "nav"
+WAYPOINTS_ID = "waypoints"
 # The viewer writes robot.local.yaml (never robot.yaml) in the config directory of LIGHTNAV_DIR, which docker/compose.yaml mounts writable.
 # lightnav reads robot.local.yaml after robot.yaml (/config/robot.yaml and /config/robot.local.yaml in the container). The browser never sends
 # a path. Only the parameters of nav_config_items.json can be changed.
 NAV_CONFIG_DIRECTORY = "config"
 MAXIMUM_NAV_CONFIG_BYTES = 1024 * 1024
 MAXIMUM_NAV_CONFIG_BODY_BYTES = 4096
+# Waypoint files of the robot PC (lightweight-nav-stack data/waypoints: gamepad_<date>.yaml, record_waypoints and refine_waypoints output), Issue #39.
+# The manager only reads them. The browser sends no path, only a file name, and the name must be a plain YAML file name of this shape (so it has
+# no slash, no "..", no leading dot and no percent sign), whatever the HTTP layer does with it.
+WAYPOINTS_DIRECTORY_FROM_LIGHTNAV = ("data", "waypoints")
+WAYPOINTS_DIRECTORY_VARIABLE = "WAYPOINTS_DIR"
+WAYPOINT_FILE_NAME_PATTERN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,95}\.ya?ml")
+MAXIMUM_WAYPOINT_FILE_BYTES = 1024 * 1024
+MAXIMUM_LISTED_WAYPOINT_FILES = 200
 MAXIMUM_BACKUP_NAME_ATTEMPTS = 100
 # Backups of robot.local.yaml (robot.local.yaml.bak-<UTC time>-viewer) are kept up to this number, the newest ones.
 MAXIMUM_BACKUP_COUNT = 20
@@ -319,6 +328,11 @@ class Manager:
             value = environ.get(name, "")
             if not value or not os.path.isabs(value) or not os.path.isdir(value):
                 raise ValueError(f"{name} must be an existing absolute directory")
+        # Not checked for existence: a robot whose gamepad_waypoints has never run has no such directory yet, and the manager must still start.
+        waypoints_directory = environ.get(WAYPOINTS_DIRECTORY_VARIABLE) or str(Path(environ["LIGHTNAV_DIR"], *WAYPOINTS_DIRECTORY_FROM_LIGHTNAV))
+        if not os.path.isabs(waypoints_directory):
+            raise ValueError(f"{WAYPOINTS_DIRECTORY_VARIABLE} must be an absolute path")
+        self.waypoints_directory = Path(waypoints_directory)
 
     def compose(self, item):
         path = self.environ[item["project"]]
@@ -484,6 +498,53 @@ class Manager:
         path = self.nav_config_path(nav_config.OVERLAY_FILE)
         directory_ok = os.access(path.parent, os.W_OK)
         return directory_ok and (os.access(path, os.W_OK) if path.exists() else True)
+
+    def list_waypoint_files(self):
+        """The plain YAML files in the waypoints directory, newest name first (gamepad_<date>.yaml sorts by date). Nothing is created or changed."""
+        try:
+            with os.scandir(self.waypoints_directory) as entries:
+                candidates = [entry for entry in entries if WAYPOINT_FILE_NAME_PATTERN.fullmatch(entry.name)]
+                files = []
+                for entry in candidates:
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISREG(info.st_mode):
+                        modified_at = datetime.fromtimestamp(info.st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                        files.append({"name": entry.name, "size_bytes": info.st_size, "modified_at": modified_at})
+        except FileNotFoundError:
+            raise ConflictError("the waypoints directory was not found") from None
+        except OSError:
+            raise ConflictError("the waypoints directory cannot be read") from None
+        files.sort(key=lambda file: file["name"], reverse=True)
+        return {"files": files[:MAXIMUM_LISTED_WAYPOINT_FILES]}
+
+    def read_waypoint_file(self, name):
+        """The text of one file in the waypoints directory. A symbolic link (even one that stays inside), a directory, a pipe and a large file are refused."""
+        if not isinstance(name, str) or WAYPOINT_FILE_NAME_PATTERN.fullmatch(name) is None:
+            raise InvalidRequestError("invalid file name")
+        try:
+            # O_NOFOLLOW: a link is never followed out of the directory. O_NONBLOCK: opening a named pipe must not wait for a writer.
+            descriptor = os.open(self.waypoints_directory / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            raise ConflictError(f"{name} was not found") from None
+        except OSError:
+            raise ConflictError(f"{name} cannot be opened") from None
+        try:
+            # Checked on the descriptor before it is read: a directory cannot be wrapped into a file object, and a pipe would block the read.
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                raise ConflictError(f"{name} is not a regular file")
+            with os.fdopen(descriptor, "rb") as file:
+                descriptor = None
+                data = file.read(MAXIMUM_WAYPOINT_FILE_BYTES + 1)
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
+        if len(data) > MAXIMUM_WAYPOINT_FILE_BYTES:
+            raise ConflictError(f"{name} is too large")
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ConflictError(f"{name} is not UTF-8") from None
+        return {"name": name, "size_bytes": len(data), "text": text}
 
     def save_nav_config(self, body):
         """Write the allowlisted parameters into robot.local.yaml (created when missing), after copying it. robot.yaml is only read. Call with ACTION_LOCK held."""
@@ -720,6 +781,8 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_nav_config(); return
         if parts == ["services", NAV_ID, "lifecycle"]:
             self.handle_nav_lifecycle(); return
+        if parts[:2] == ["services", WAYPOINTS_ID]:
+            self.handle_waypoints(parts[2:]); return
         allowed_actions = ("start", "stop", "save_map") if len(parts) > 1 and parts[1] == LOCALIZATION_ID else ("start", "stop")
         if len(parts) > 1 and parts[1] == NAV_ID:
             allowed_actions = ("start", "stop", "restart")
@@ -794,6 +857,25 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Content-Length", "0") != "0" or self.headers.get("Transfer-Encoding"):
             self.respond(400, {"error": "body not allowed"}); return
         self.respond(200, self.manager.nav_lifecycle_states())
+
+    def handle_waypoints(self, rest):
+        """GET only: the list of the robot's waypoint files, or the text of one (the file name is the one path segment). No action lock: nothing is changed."""
+        if self.command != "GET":
+            self.respond(405, {"error": "method not allowed"}); return
+        if len(rest) > 1:
+            self.respond(404, {"error": "not found"}); return
+        if self.headers.get("Content-Length", "0") != "0" or self.headers.get("Transfer-Encoding"):
+            self.respond(400, {"error": "body not allowed"}); return
+        try:
+            result = self.manager.read_waypoint_file(rest[0]) if rest else self.manager.list_waypoint_files()
+        except InvalidRequestError as error:
+            self.respond(400, {"error": str(error)}); return
+        except ConflictError as error:
+            self.respond(409, {"error": str(error)}); return
+        except (subprocess.SubprocessError, OSError, ValueError, KeyError):
+            logging.exception("waypoints read failed")
+            self.respond(502, {"error": "waypoints read failed"}); return
+        self.respond(200, result)
 
     def send_error(self, code, message=None, explain=None):
         if code == 501:
