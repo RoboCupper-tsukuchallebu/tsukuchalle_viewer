@@ -33,7 +33,7 @@ async function openThreeDimensionalPanel(page: Page): Promise<void> {
   server.sendJson({ op: "advertise", channels: [{ ...sampleChannel, id: channelId, topic, schemaName: "nav_msgs/msg/Path" }] });
 }
 
-test("既定で購読し、Path を受けても形式の警告を出さず、OFF で購読を解除する（書き込み用の接続は開かない）", async ({ page }) => {
+test("既定で購読し、Path を受けても形式の警告を出さない。OFF にしても、Waypoints パネルが購読しているので購読は続く（書き込み用の接続は開かない）", async ({ page }) => {
   await openThreeDimensionalPanel(page);
   await expect.poll(() => subscriptions().find((subscription) => subscription.channelId === channelId)).toBeDefined();
   const subscription = subscriptions().find((candidate) => candidate.channelId === channelId);
@@ -48,6 +48,39 @@ test("既定で購読し、Path を受けても形式の警告を出さず、OFF
   await expect(statusArea).not.toContainText("形式を読めません");
 
   await page.getByLabel(switchLabel).uncheck();
-  await expect.poll(() => server.jsonReceived("unsubscribe").flatMap((message) => message["subscriptionIds"] as number[])).toContain(subscription?.id);
+  await page.waitForTimeout(200);
+  expect(server.jsonReceived("unsubscribe").flatMap((message) => message["subscriptionIds"] as number[])).not.toContain(subscription?.id);
   expect(server.sockets).toHaveLength(1);
+});
+
+const importButtonLabel = "ゲームパッドの点を取り込む";
+const waypointRows = (page: Page) => page.locator(".panel-waypoints li");
+
+test("Waypoints パネルに取り込める。3D の購読と共有し（購読は 1 回）、3D のスイッチを切っても購読は続く。書き込み用の接続は開かない", async ({ page }) => {
+  await openThreeDimensionalPanel(page);
+  const importButton = page.getByRole("button", { name: importButtonLabel });
+  await expect(importButton).toBeDisabled();
+  await expect(page.locator(".panel-waypoints")).toContainText("まだ受け取っていません");
+  await expect(page.locator(".panel-waypoints")).toContainText("refine_waypoints");
+
+  await expect.poll(() => subscriptions().filter((subscription) => subscription.channelId === channelId)).toHaveLength(1);
+  const subscription = subscriptions().find((candidate) => candidate.channelId === channelId);
+  server.sendBinary(pathFrame(subscription?.id ?? 0, 3));
+  await expect(importButton).toBeEnabled();
+
+  await page.getByLabel(switchLabel).uncheck();
+  await page.waitForTimeout(200);
+  expect(server.jsonReceived("unsubscribe").flatMap((message) => message["subscriptionIds"] as number[])).not.toContain(subscription?.id);
+
+  await importButton.click();
+  await expect(waypointRows(page)).toHaveCount(3);
+  await expect(page.locator('.panel-waypoints li input[data-coordinate="x"]').nth(1)).toHaveValue("2.00");
+  await expect(page.locator(".panel-waypoints li input[type=number]:not([data-coordinate])").first()).toHaveValue("0");
+  expect(subscriptions().filter((candidate) => candidate.channelId === channelId)).toHaveLength(1);
+  expect(server.sockets).toHaveLength(1);
+
+  await importButton.click();
+  await expect(page.locator('[role="dialog"]')).toBeVisible();
+  await page.locator('[data-role="cancel"]').click();
+  await expect(waypointRows(page)).toHaveCount(3);
 });

@@ -33,6 +33,10 @@ export const waypointStore = {
     if (!points[index] || !Number.isFinite(value) || value < 0) return;
     update(points.map((point, pointIndex) => pointIndex === index ? { ...point, arrival_radius_m: value } : point));
   },
+  /** 一覧を丸ごと置き換える。渡された配列と点は写して持つので、渡した側が後から書き換えても影響しない。 */
+  replaceAll: (next: readonly Waypoint[]): void => {
+    update(next.map((point) => ({ ...point })));
+  },
   subscribe: (listener: () => void): (() => void) => {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
