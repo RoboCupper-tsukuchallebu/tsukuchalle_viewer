@@ -208,3 +208,21 @@ it("ゲームパッドの waypoint は既定で ON で閲覧用の接続だけ�
   release();
   context.channelBinding.dispose();
 });
+
+it("ゲームパッドの waypoint の形式の警告は、有効な Path を表示中でも、続く再描画で消えない", () => {
+  vi.stubGlobal("Worker", FakeWorker);
+  const context = makeContext();
+  const container = document.createElement("div");
+  const release = mountPanel(container, context);
+  const header = { stamp: { sec: 0, nanosec: 0 }, frame_id: "map" };
+  const pose = { header, pose: { position: { x: 1, y: 0, z: 0 }, orientation: { x: 0, y: 0, z: 0, w: 1 } } };
+
+  context.topicStore.put(topicNames.gamepadWaypoints, { header, poses: [pose] }, 0n);
+  context.topicStore.put(topicNames.gamepadWaypoints, { poses: "x" }, 0n);
+  // 別のトピックでも再描画が走る。
+  context.topicStore.put(topicNames.localizationOdometry, {}, 0n);
+
+  expect(container.querySelector("[role=status]")?.textContent).toContain("ゲームパッドの waypoint: 形式を読めません");
+  release();
+  context.channelBinding.dispose();
+});

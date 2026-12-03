@@ -35,6 +35,8 @@ export function refreshScene(inputs: RefreshInputs): void {
   }
   if (inputs.gamepadWaypoints.frame) {
     apply(inputs.gamepadWaypoints.object, inputs.gamepadWaypoints.frame, "gamepadWaypoints", gamepadWaypointLabel);
+  } else {
+    report("gamepadWaypoints", "");
   }
   apply(inputs.overlayGroup, frameNames.map, "overlay", "オーバーレイ");
   const pose = displayedRobotPose(transformTree, inputs.odometry, selectedFrame);

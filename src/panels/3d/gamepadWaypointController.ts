@@ -4,7 +4,8 @@ import type { PanelContext } from "../../layout/panelContext.ts";
 import type { ControlsForm } from "./controlsForm.ts";
 import { gamepadWaypointLabel, type GamepadWaypointLayer } from "./gamepadWaypointLayer.ts";
 
-const statusKey = "gamepadWaypoints";
+/** 形式の警告の key。TF の理由（sceneRefresher の "gamepadWaypoints"）と分ける。同じ key だと、再描画が警告を消してしまう。 */
+const formatStatusKey = "gamepadWaypointsFormat";
 
 export function createGamepadWaypointController(
   context: PanelContext,
@@ -20,7 +21,7 @@ export function createGamepadWaypointController(
     releases.forEach((release) => { release(); });
     releases = [];
     layer.clear();
-    report(statusKey, "");
+    report(formatStatusKey, "");
     refresh();
   }
   /**
@@ -31,7 +32,7 @@ export function createGamepadWaypointController(
     releases = [
       client.subscribeToTopic(topicNames.gamepadWaypoints),
       context.topicStore.subscribe(topicNames.gamepadWaypoints, (entry) => {
-        report(statusKey, layer.update(entry.value) ? "" : `${gamepadWaypointLabel}: 形式を読めません`);
+        report(formatStatusKey, layer.update(entry.value) ? "" : `${gamepadWaypointLabel}: 形式を読めません`);
         refresh();
       }),
     ];

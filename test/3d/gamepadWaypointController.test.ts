@@ -58,16 +58,16 @@ it("届いた Path の点を出し、取り消しで減り、空の Path で消�
 it("読めない値は何も変えず、理由を出す。読めれば理由を消す", () => {
   const { topicStore, report, dispose } = setup();
   topicStore.put(topicNames.gamepadWaypoints, { poses: "x" }, 0n);
-  expect(report).toHaveBeenLastCalledWith("gamepadWaypoints", "ゲームパッドの waypoint: 形式を読めません");
+  expect(report).toHaveBeenLastCalledWith("gamepadWaypointsFormat", "ゲームパッドの waypoint: 形式を読めません");
   topicStore.put(topicNames.gamepadWaypoints, pathOf(1), 0n);
-  expect(report).toHaveBeenLastCalledWith("gamepadWaypoints", "");
+  expect(report).toHaveBeenLastCalledWith("gamepadWaypointsFormat", "");
   dispose();
 });
 
 it("届かなくてもエラーにならず、何も出さない", () => {
   const { spriteNames, report, dispose } = setup();
   expect(spriteNames()).toEqual([]);
-  expect(report).not.toHaveBeenCalledWith("gamepadWaypoints", expect.stringMatching(/.+/));
+  expect(report).not.toHaveBeenCalledWith("gamepadWaypointsFormat", expect.stringMatching(/.+/));
   dispose();
 });
 
