@@ -3,6 +3,12 @@ import { listRobotWaypointFiles, readRobotWaypointFile } from "../src/control/ro
 
 const expectedHeaders = { "X-Requested-With": "tsukuchalle-viewer" };
 
+type Outcome = { kind: "ok" | "error"; message?: string };
+function errorOf(outcome: Outcome): string {
+  expect(outcome.kind).toBe("error");
+  return outcome.message ?? "";
+}
+
 function respond(status: number, body: unknown) {
   return vi.fn().mockResolvedValue({ ok: status >= 200 && status < 300, status, json: () => Promise.resolve(body) });
 }
@@ -18,18 +24,17 @@ describe("listRobotWaypointFiles", () => {
   });
 
   it("形の違う返事は読めないと言う（古い service-manager の可能性）", async () => {
-    expect(await listRobotWaypointFiles(respond(200, { files: "x" }))).toMatchObject({ kind: "error", message: expect.stringContaining("形が違") });
+    expect(errorOf(await listRobotWaypointFiles(respond(200, { files: "x" })))).toContain("形が違");
     expect(await listRobotWaypointFiles(respond(200, { files: [{ name: 3 }] }))).toMatchObject({ kind: "error" });
   });
 
   it("404 は service-manager が古いと伝え、409 は service-manager の理由を出す", async () => {
-    expect(await listRobotWaypointFiles(respond(404, { error: "not found" }))).toMatchObject({ kind: "error", message: expect.stringContaining("古い") });
-    expect(await listRobotWaypointFiles(respond(409, { error: "the waypoints directory was not found" })))
-      .toMatchObject({ kind: "error", message: expect.stringContaining("the waypoints directory was not found") });
+    expect(errorOf(await listRobotWaypointFiles(respond(404, { error: "not found" })))).toContain("古い");
+    expect(errorOf(await listRobotWaypointFiles(respond(409, { error: "the waypoints directory was not found" })))).toContain("the waypoints directory was not found");
   });
 
   it("つながらないときは、その旨を出す", async () => {
-    expect(await listRobotWaypointFiles(vi.fn().mockRejectedValue(new Error("offline")))).toMatchObject({ kind: "error", message: expect.stringContaining("つながりません") });
+    expect(errorOf(await listRobotWaypointFiles(vi.fn().mockRejectedValue(new Error("offline"))))).toContain("つながりません");
   });
 });
 
@@ -50,6 +55,6 @@ describe("readRobotWaypointFile", () => {
   });
 
   it("text が無い返事は読めないと言う", async () => {
-    expect(await readRobotWaypointFile("a.yaml", respond(200, { name: "a.yaml" }))).toMatchObject({ kind: "error", message: expect.stringContaining("形が違") });
+    expect(errorOf(await readRobotWaypointFile("a.yaml", respond(200, { name: "a.yaml" })))).toContain("形が違");
   });
 });

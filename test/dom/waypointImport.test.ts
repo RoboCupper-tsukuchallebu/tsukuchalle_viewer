@@ -39,6 +39,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- 呼ぶ側が要素の型を指定する
 const find = <Element extends HTMLElement>(selector: string): Element => {
   const element = container.querySelector<Element>(selector);
   if (!element) throw new Error(`${selector} がありません`);

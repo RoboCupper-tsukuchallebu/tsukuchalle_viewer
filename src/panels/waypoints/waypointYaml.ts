@@ -68,8 +68,14 @@ function isEntry(value: unknown): value is Entry {
 
 class WaypointFileProblem extends Error {}
 
+/** 理由の文に入れる値。文字列は引用符つき、undefined（欄が無い）は undefined と出す。 */
+function describeValue(value: unknown): string {
+  const text = JSON.stringify(value) as string | undefined;
+  return text ?? String(value);
+}
+
 function readNumber(value: unknown, fieldName: string): number {
-  if (typeof value !== "number") throw new WaypointFileProblem(`${fieldName} は数値でなければなりません: ${JSON.stringify(value) ?? String(value)}`);
+  if (typeof value !== "number") throw new WaypointFileProblem(`${fieldName} は数値でなければなりません: ${describeValue(value)}`);
   if (!Number.isFinite(value)) throw new WaypointFileProblem(`${fieldName} は有限でなければなりません: ${String(value)}`);
   return value;
 }
@@ -81,7 +87,7 @@ function readArrivalAction(value: unknown, fieldName: string): number {
   } else if (typeof value === "number" && Number.isInteger(value) && arrivalActionNames.has(value)) {
     return value;
   }
-  throw new WaypointFileProblem(`${fieldName} は ${[...arrivalActionNames.values()].join(" / ")} のどれか（または 0..4）でなければなりません: ${JSON.stringify(value) ?? String(value)}`);
+  throw new WaypointFileProblem(`${fieldName} は ${[...arrivalActionNames.values()].join(" / ")} のどれか（または 0..4）でなければなりません: ${describeValue(value)}`);
 }
 
 /** 到着時の行動の欄。省略した欄と既定の値の欄は、点に持たせない（既定の動きは欄なしで表す）。 */
@@ -92,7 +98,7 @@ function readBehavior(entry: Entry, prefix: string): Partial<Waypoint> {
     if (action !== arrivalAction.pass) behavior.arrival_action = action;
   }
   if ("profile" in entry) {
-    if (typeof entry["profile"] !== "string") throw new WaypointFileProblem(`${prefix}.profile は文字列でなければなりません: ${JSON.stringify(entry["profile"]) ?? String(entry["profile"])}`);
+    if (typeof entry["profile"] !== "string") throw new WaypointFileProblem(`${prefix}.profile は文字列でなければなりません: ${describeValue(entry["profile"])}`);
     if (entry["profile"] !== "") behavior.profile = entry["profile"];
   }
   if ("wait_s" in entry) {
@@ -100,7 +106,7 @@ function readBehavior(entry: Entry, prefix: string): Partial<Waypoint> {
     if (waitSeconds !== 0) behavior.wait_s = waitSeconds;
   }
   if ("align_heading" in entry) {
-    if (typeof entry["align_heading"] !== "boolean") throw new WaypointFileProblem(`${prefix}.align_heading は true / false でなければなりません: ${JSON.stringify(entry["align_heading"]) ?? String(entry["align_heading"])}`);
+    if (typeof entry["align_heading"] !== "boolean") throw new WaypointFileProblem(`${prefix}.align_heading は true / false でなければなりません: ${describeValue(entry["align_heading"])}`);
     if (entry["align_heading"]) behavior.align_heading = true;
   }
   if ("heading_rad" in entry) {
@@ -132,7 +138,7 @@ function readEntry(entry: unknown, index: number): Waypoint {
 function readDocument(document: unknown): readonly Waypoint[] {
   if (!isEntry(document)) throw new WaypointFileProblem("トップレベルは辞書でなければなりません");
   const frame = "frame_id" in document ? document["frame_id"] : unsupportedFrame;
-  if (frame !== unsupportedFrame) throw new WaypointFileProblem(`frame_id は ${unsupportedFrame} のみ対応: ${JSON.stringify(frame) ?? String(frame)}`);
+  if (frame !== unsupportedFrame) throw new WaypointFileProblem(`frame_id は ${unsupportedFrame} のみ対応: ${describeValue(frame)}`);
   const entries = document["waypoints"];
   if (!Array.isArray(entries) || entries.length === 0) {
     const hint = "points" in document ? "（points という欄は読みません。lightnav が読むのは waypoints です）" : "";
