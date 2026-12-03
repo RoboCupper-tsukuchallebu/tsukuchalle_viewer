@@ -10,6 +10,7 @@ import { describeChangesFromSent } from "./sentChanges.ts";
 import { createNumberSprite, disposeNumberSprite } from "../3d/numberSprite.ts";
 import { addOverlay, getRobotPoseInMap, onGroundClick, onGroundClickRejected, registerDragHandles } from "../3d/viewApi.ts";
 import { createWaypointFileControl } from "./waypointFileControl.ts";
+import { createWaypointImportControl } from "./waypointImportControl.ts";
 
 const markerRadius = 0.2;
 const markerColor = 0xffaa00;
@@ -192,6 +193,7 @@ export const mountPanel: MountPanel = (container, context) => {
   hint.textContent = "3D の地面をクリックして配置します（map 座標）。橙色の点をドラッグすると動かせます。x・y は一覧の数値でも直せます。";
   const gamepadImport = createGamepadImportControl(context);
   const fileControl = createWaypointFileControl();
+  const importControl = createWaypointImportControl();
   const list = document.createElement("ol");
   list.classList.add("waypoint-list");
   const unsentNotice = document.createElement("p");
@@ -209,7 +211,7 @@ export const mountPanel: MountPanel = (container, context) => {
   const previousStatus = context.topicStore.get(`${actionRoot}/status`);
   if (previousFeedback) feedback.textContent = missionFeedbackText(previousFeedback.value);
   if (previousStatus) status.textContent = missionStatusText(previousStatus.value);
-  container.append(heading, hint, gamepadImport.element, fileControl.element, list, unsentNotice, send, result, feedback, status);
+  container.append(heading, hint, gamepadImport.element, fileControl.element, importControl.element, list, unsentNotice, send, result, feedback, status);
   const overlay = new Group();
   const releaseOverlay = addOverlay(overlay);
   const renderNotice = () => {
@@ -247,6 +249,7 @@ export const mountPanel: MountPanel = (container, context) => {
     releases.forEach((release) => { release(); });
     gamepadImport.dispose();
     fileControl.dispose();
+    importControl.dispose();
     clearOverlay(overlay);
     releaseOverlay();
     resultListeners.delete(resultListener);
