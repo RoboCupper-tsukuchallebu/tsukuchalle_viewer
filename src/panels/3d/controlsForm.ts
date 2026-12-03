@@ -37,6 +37,10 @@ export function createControlsForm() {
   navigationDebug.type = "checkbox";
   navigationDebug.checked = true;
   label("走行デバッグを表示 ", navigationDebug);
+  const gamepadWaypoints = document.createElement("input");
+  gamepadWaypoints.type = "checkbox";
+  gamepadWaypoints.checked = true;
+  label("ゲームパッドの waypoint を表示 ", gamepadWaypoints);
   const obstacle = document.createElement("input");
   obstacle.type = "checkbox";
   obstacle.checked = true;
@@ -85,7 +89,7 @@ export function createControlsForm() {
   };
   const mapInput = topicInput("保存地図 ", topicNames.savedMap);
   const trajectoryInput = topicInput("軌跡 ", topicNames.savedTrajectory);
-  return { root, frame, limit, mapLimit, velodyne, navigationDebug, navigationDebugText, obstacle, unknownCells, zoneDimensions, obstacleStatus, zoneSource, zoneWarning, mapInput, trajectoryInput };
+  return { root, frame, limit, mapLimit, velodyne, navigationDebug, navigationDebugText, gamepadWaypoints, obstacle, unknownCells, zoneDimensions, obstacleStatus, zoneSource, zoneWarning, mapInput, trajectoryInput };
 }
 
 export type ControlsForm = ReturnType<typeof createControlsForm>;

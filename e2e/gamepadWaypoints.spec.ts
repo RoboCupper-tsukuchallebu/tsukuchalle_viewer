@@ -1,0 +1,53 @@
+import { expect, test, type Page } from "@playwright/test";
+import { FakeFoxgloveServer, sampleChannel } from "../test/support/fakeFoxgloveServer.ts";
+
+const topic = "/lightnav/gamepad_waypoints";
+const channelId = 71;
+const switchLabel = "ゲームパッドの waypoint を表示";
+const header = { stamp: { sec: 0, nanosec: 0 }, frame_id: "map" };
+let server: FakeFoxgloveServer;
+
+test.use({ viewport: { width: 1280, height: 900 } });
+test.beforeEach(async () => {
+  server = await FakeFoxgloveServer.start();
+});
+test.afterEach(async () => {
+  await server.stop();
+});
+
+type Subscription = { id: number; channelId: number };
+const subscriptions = () => server.jsonReceived("subscribe").flatMap((message) => message["subscriptions"] as Subscription[]);
+
+function pathFrame(subscriptionId: number, pointCount: number): Buffer {
+  const poses = Array.from({ length: pointCount }, (_, index) => ({ header, pose: { position: { x: index * 2, y: index % 2, z: 0 }, orientation: { x: 0, y: 0, z: 0, w: 1 } } }));
+  const frameHeader = Buffer.alloc(13);
+  frameHeader.writeUInt8(1, 0);
+  frameHeader.writeUInt32LE(subscriptionId, 1);
+  return Buffer.concat([frameHeader, Buffer.from(JSON.stringify({ header, poses }))]);
+}
+
+async function openThreeDimensionalPanel(page: Page): Promise<void> {
+  await page.addInitScript(() => { localStorage.setItem("tsukuchalle-viewer.selectedTab", "3d"); });
+  await page.goto(`/?ws=${encodeURIComponent(server.url)}`);
+  await expect.poll(() => server.sockets.length).toBeGreaterThan(0);
+  server.sendJson({ op: "advertise", channels: [{ ...sampleChannel, id: channelId, topic, schemaName: "nav_msgs/msg/Path" }] });
+}
+
+test("既定で購読し、Path を受けても形式の警告を出さず、OFF で購読を解除する（書き込み用の接続は開かない）", async ({ page }) => {
+  await openThreeDimensionalPanel(page);
+  await expect.poll(() => subscriptions().find((subscription) => subscription.channelId === channelId)).toBeDefined();
+  const subscription = subscriptions().find((candidate) => candidate.channelId === channelId);
+  const statusArea = page.locator(".panel-3d [role=status]").first();
+
+  server.sendBinary(pathFrame(subscription?.id ?? 0, 3));
+  await expect(page.getByLabel(switchLabel)).toBeChecked();
+  await expect(statusArea).not.toContainText("形式を読めません");
+  await expect(statusArea).not.toContainText("ゲームパッドの waypoint");
+
+  server.sendBinary(pathFrame(subscription?.id ?? 0, 0));
+  await expect(statusArea).not.toContainText("形式を読めません");
+
+  await page.getByLabel(switchLabel).uncheck();
+  await expect.poll(() => server.jsonReceived("unsubscribe").flatMap((message) => message["subscriptionIds"] as number[])).toContain(subscription?.id);
+  expect(server.sockets).toHaveLength(1);
+});
