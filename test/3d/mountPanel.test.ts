@@ -11,6 +11,9 @@ import { bindClientToTopicStore } from "../../src/store/channelBinding.ts";
 import { WriteGate } from "../../src/control/writeGate.ts";
 import { mountPanel } from "../../src/panels/3d/index.ts";
 import { addOverlay, getRobotPoseInMap } from "../../src/panels/3d/viewApi.ts";
+import { missingTopicHintText } from "../../src/panels/3d/controlsForm.ts";
+import { ChannelAnnouncingClient } from "../support/channelAnnouncingClient.ts";
+import type { Channel } from "../../src/connection/protocol.ts";
 
 const state = vi.hoisted(() => ({ fail: false }));
 vi.mock("three", async (importOriginal) => {
@@ -39,8 +42,7 @@ afterEach(() => {
   state.fail = false;
 });
 
-function makeContext() {
-  const viewing = new FoxgloveClient({ url: "" });
+function makeContext(viewing: FoxgloveClient = new FoxgloveClient({ url: "" })) {
   const topicStore = new TopicStore();
   return {
     connections: { viewing, writing: null },
@@ -223,6 +225,134 @@ it("ゲームパッドの waypoint の形式の警告は、有効な Path を表
   context.topicStore.put(topicNames.localizationOdometry, {}, 0n);
 
   expect(container.querySelector(".panel-3d > [role=status]")?.textContent).toContain("ゲームパッドの waypoint: 形式を読めません");
+  release();
+  context.channelBinding.dispose();
+});
+
+function findTopicInput(container: HTMLElement, labelPrefix: string): HTMLInputElement {
+  const input = [...container.querySelectorAll("label")].find((label) => label.textContent.startsWith(labelPrefix))?.querySelector("input");
+  if (!input) throw new Error(`${labelPrefix} の欄が無い`);
+  return input;
+}
+
+it("点群・保存地図は /viewer/* を購読し、velodyne は ON で /viewer/velodyne_points を購読する（Issue #37）", () => {
+  vi.stubGlobal("Worker", FakeWorker);
+  const context = makeContext();
+  const viewingSubscribe = vi.spyOn(context.connections.viewing, "subscribeToTopic");
+  const container = document.createElement("div");
+  const release = mountPanel(container, context);
+  const subscribedAtMount = viewingSubscribe.mock.calls.map(([topic]) => topic);
+
+  expect(subscribedAtMount).toContain(topicNames.viewerAlignedScan);
+  expect(subscribedAtMount).toContain(topicNames.viewerSavedMap);
+  for (const original of [topicNames.alignedScan, topicNames.savedMap, topicNames.velodynePoints, topicNames.viewerVelodynePoints]) {
+    expect(subscribedAtMount).not.toContain(original);
+  }
+
+  const velodyne = findSwitch(container, "velodyne を表示");
+  velodyne.checked = true;
+  velodyne.dispatchEvent(new Event("change"));
+  expect(viewingSubscribe.mock.calls.at(-1)?.[0]).toBe(topicNames.viewerVelodynePoints);
+  release();
+  context.channelBinding.dispose();
+});
+
+it("欄で元のトピックを選ぶと、間引いたトピックの購読を外して元のトピックを購読する（Issue #37）", () => {
+  vi.stubGlobal("Worker", FakeWorker);
+  const context = makeContext();
+  const released: string[] = [];
+  const viewingSubscribe = vi.spyOn(context.connections.viewing, "subscribeToTopic").mockImplementation((topic) => () => {
+    released.push(topic);
+  });
+  const container = document.createElement("div");
+  const release = mountPanel(container, context);
+  const velodyne = findSwitch(container, "velodyne を表示");
+  velodyne.checked = true;
+  velodyne.dispatchEvent(new Event("change"));
+
+  const changes = [
+    { label: "点群 ", viewer: topicNames.viewerAlignedScan, original: topicNames.alignedScan },
+    { label: "velodyne のトピック ", viewer: topicNames.viewerVelodynePoints, original: topicNames.velodynePoints },
+    { label: "保存地図 ", viewer: topicNames.viewerSavedMap, original: topicNames.savedMap },
+  ];
+  for (const { label, viewer, original } of changes) {
+    const input = findTopicInput(container, label);
+    expect(input.value).toBe(viewer);
+    input.value = original;
+    input.dispatchEvent(new Event("change"));
+    expect(released.at(-1)).toBe(viewer);
+    expect(viewingSubscribe.mock.calls.at(-1)?.[0]).toBe(original);
+  }
+
+  // velodyne が OFF のときにトピックを変えても購読しない。
+  velodyne.checked = false;
+  velodyne.dispatchEvent(new Event("change"));
+  const subscribedCount = viewingSubscribe.mock.calls.length;
+  const velodyneInput = findTopicInput(container, "velodyne のトピック ");
+  velodyneInput.value = topicNames.viewerVelodynePoints;
+  velodyneInput.dispatchEvent(new Event("change"));
+  expect(viewingSubscribe).toHaveBeenCalledTimes(subscribedCount);
+  release();
+  context.channelBinding.dispose();
+});
+
+function cloudChannel(id: number, topic: string): Channel {
+  return { id, topic, encoding: "cdr", schemaName: "sensor_msgs/msg/PointCloud2", schema: "" };
+}
+
+function findMissingHint(container: HTMLElement, labelPrefix: string): HTMLElement {
+  const label = [...container.querySelectorAll("label")].find((element) => element.textContent.startsWith(labelPrefix));
+  const hint = label?.nextElementSibling;
+  if (!(hint instanceof HTMLElement) || hint.textContent !== missingTopicHintText) throw new Error(`${labelPrefix} の一言が欄の後ろに無い`);
+  return hint;
+}
+
+it("選んだトピックが出ていないときだけ、欄のそばに一言出す（チャネルが無い間は出さない）", () => {
+  vi.stubGlobal("Worker", FakeWorker);
+  const viewing = new ChannelAnnouncingClient();
+  const context = makeContext(viewing);
+  const container = document.createElement("div");
+  const release = mountPanel(container, context);
+  const pointCloudHint = findMissingHint(container, "点群 ");
+  const velodyneHint = findMissingHint(container, "velodyne のトピック ");
+  const mapHint = findMissingHint(container, "保存地図 ");
+
+  // つなぐ前（チャネルが 1 つも無い）は、出ているか分からないので出さない。
+  expect([pointCloudHint.hidden, velodyneHint.hidden, mapHint.hidden]).toEqual([true, true, true]);
+
+  // 間引くノードが止まっていて、元のトピックだけが出ている。
+  viewing.announceChannels([
+    cloudChannel(1, topicNames.alignedScan),
+    cloudChannel(2, topicNames.savedMap),
+    cloudChannel(3, topicNames.velodynePoints),
+  ]);
+  expect(pointCloudHint.hidden).toBe(false);
+  expect(mapHint.hidden).toBe(false);
+  // velodyne は OFF なので購読せず、一言も出さない。
+  expect(velodyneHint.hidden).toBe(true);
+
+  const velodyne = findSwitch(container, "velodyne を表示");
+  velodyne.checked = true;
+  velodyne.dispatchEvent(new Event("change"));
+  expect(velodyneHint.hidden).toBe(false);
+
+  // 欄で元のトピックを選ぶと消える。
+  const pointCloudInput = findTopicInput(container, "点群 ");
+  pointCloudInput.value = topicNames.alignedScan;
+  pointCloudInput.dispatchEvent(new Event("change"));
+  expect(pointCloudHint.hidden).toBe(true);
+
+  // 間引いたトピックが出てくると消える。
+  viewing.announceChannels([
+    cloudChannel(1, topicNames.alignedScan),
+    cloudChannel(4, topicNames.viewerSavedMap),
+    cloudChannel(5, topicNames.viewerVelodynePoints),
+  ]);
+  expect([pointCloudHint.hidden, velodyneHint.hidden, mapHint.hidden]).toEqual([true, true, true]);
+
+  // 切れたら（チャネルが空）出さない。
+  viewing.announceChannels([]);
+  expect([pointCloudHint.hidden, velodyneHint.hidden, mapHint.hidden]).toEqual([true, true, true]);
   release();
   context.channelBinding.dispose();
 });

@@ -70,6 +70,7 @@ body { margin: 0; background: var(--background); color: var(--text); font: 14px/
 .view-3d-controls label { display: inline-flex; gap: 0.25rem; align-items: center; max-width: 100%; }
 .view-3d-controls input[type="number"] { width: 7rem; }
 .view-3d-controls input[type="text"], .view-3d-controls input:not([type]) { min-width: 0; max-width: 15rem; }
+.view-3d-topic-missing { color: #c60; font-size: 0.85rem; overflow-wrap: anywhere; }
 .navigation-debug-text { flex-basis: 100%; font-family: ui-monospace, monospace; font-size: 0.85rem; }
 .navigation-debug-text p { margin: 0.1rem 0; overflow-wrap: anywhere; }
 .navigation-debug-text .is-stale { color: #c60; }

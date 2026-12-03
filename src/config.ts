@@ -7,11 +7,16 @@ const followWaypointsAction = `${mission}/follow_waypoints`;
 export const topicNames = {
   // 3D
   localGrid: "/lightnav/local_grid",
+  // 元の点群。画面の欄で選べる（rosbag の記録もこちら）。
   velodynePoints: "/velodyne_points",
   alignedScan: "/lightnav/localization/aligned_scan",
   localizationOdometry: "/lightnav/localization/odom",
   // Issue #1 の 2026-11-09 の決定に合わせる。
   savedMap: "/lightnav/localization/map_cloud",
+  // ボクセルで間引いたビューア向けの点群（xyz の float32 だけ。tsukuchalle_description Issue #17、このリポジトリの Issue #37）。
+  viewerVelodynePoints: "/viewer/velodyne_points",
+  viewerAlignedScan: "/viewer/aligned_scan",
+  viewerSavedMap: "/viewer/map_cloud",
   savedTrajectory: "/lightnav/localization/path",
   missionPath: "/lightnav/path",
   // ゲームパッドで登録した waypoint（nav_msgs/Path、transient_local、frame map。lightnav Issue #109）。閲覧用の接続で購読するだけ。
@@ -41,7 +46,17 @@ export const topicNames = {
 // robot は waypoint の表示などに使う車体の frame。footprint は localization の推定と初期位置の frame（localization の base_frame）。
 export const frameNames = { map: "map", robot: "base_link", footprint: "base_footprint" } as const;
 
-export const defaultPointCloud = topicNames.alignedScan;
+/**
+ * 3D の点群の欄の候補。先頭が既定（ユーザー決定 2026-12-03: 帯域を減らすため、間引いたトピックを見る）。
+ * 元のトピックも欄で選べる。
+ */
+export const cloudTopicChoices = {
+  pointCloud: [topicNames.viewerAlignedScan, topicNames.alignedScan],
+  velodyne: [topicNames.viewerVelodynePoints, topicNames.velodynePoints],
+  savedMap: [topicNames.viewerSavedMap, topicNames.savedMap],
+} as const;
+
+export const defaultPointCloud = cloudTopicChoices.pointCloud[0];
 
 export const serviceNames = {
   sendGoal: `${followWaypointsAction}/_action/send_goal`,
