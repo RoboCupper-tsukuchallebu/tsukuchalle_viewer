@@ -586,7 +586,7 @@ class SaveMapRequestTests(ManagerServerTestCase):
             status, _ = self.post("/services/localization/save_map")
         self.assertEqual(status, 409)
 
-    def test_save_map_exists_for_localization_only_and_refuses_a_body(self):
+    def test_save_map_exists_for_localization_only_and_refuses_another_body(self):
         with patch.object(self.manager, "start_save_map") as start_save_map:
             for path in ("/services/drive/save_map", "/services/bag_record/save_map", "/services/localization/save-map"):
                 with self.subTest(path=path):
@@ -596,7 +596,7 @@ class SaveMapRequestTests(ManagerServerTestCase):
 
     def test_the_request_does_not_wait_for_the_call_and_does_not_hold_the_action_lock(self):
         release = threading.Event()
-        def slow_call(item):
+        def slow_call(item, options=None):
             release.wait(5)
             return manager_module.SaveMapResult(is_success=True, message="saved")
         with patch.object(self.manager, "status", return_value=MAPPING_STATUS), patch.object(self.manager, "call_save_map", side_effect=slow_call):

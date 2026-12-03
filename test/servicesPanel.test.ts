@@ -11,10 +11,10 @@ test("書き込みの許可と確認を経てサービスを操作する", async
   vi.stubGlobal("fetch", fetchMock);
   const panel = document.createElement("div"); document.body.append(panel);
   const dispose = mountPanel(panel, { writeGate: gate } as PanelContext);
-  await vi.waitFor(() => { expect(panel.querySelector("button")).not.toBeNull(); });
-  expect(panel.querySelector("button")?.disabled).toBe(true);
+  await vi.waitFor(() => { expect(panel.querySelector<HTMLButtonElement>("section button")).not.toBeNull(); });
+  expect(panel.querySelector<HTMLButtonElement>("section button")?.disabled).toBe(true);
   gate.enable();
-  panel.querySelector("button")?.click();
+  panel.querySelector<HTMLButtonElement>("section button")?.click();
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("モーターはゲームパッドの Start まで動かない");
   expect(fetchMock).toHaveBeenCalledTimes(1);
   document.querySelector<HTMLButtonElement>('[data-role="confirm"]')?.click();
@@ -70,7 +70,7 @@ test("localization の選択欄は 3 つの設定と 2 つのモードだけで�
   expect([...(selects[0]?.options ?? [])].map((option) => option.value)).toEqual(["localization", "mapping"]);
   expect([...(selects[1]?.options ?? [])].map((option) => option.value)).toEqual(["robot", "outdoor_nognss", "indoor"]);
   expect([selects[0]?.value, selects[1]?.value]).toEqual(["localization", "robot"]);
-  expect(panel.querySelector('[data-control="map-overwrite-notice"]')).toBeNull();
+  expect(panel.querySelector('[data-control="map-save-notice"]')).toBeNull();
   cleanUp();
 });
 
@@ -80,12 +80,13 @@ test("選んだモードと設定を確認画面に出し、識別子だけを J
   gate.enable();
   chooseOption(panel, "モード", "mapping");
   chooseOption(panel, "設定", "indoor");
-  expect(panel.querySelector('[data-control="map-overwrite-notice"]')?.textContent).toContain("data/map");
-  panel.querySelector("button")?.click();
+  expect(panel.querySelector('[data-control="map-save-notice"]')?.textContent).toContain("data/maps/<名前>/");
+  panel.querySelector<HTMLButtonElement>("section button")?.click();
   const dialog = document.querySelector('[role="dialog"]');
   expect(dialog?.textContent).toContain("地図作成");
   expect(dialog?.textContent).toContain("localization_indoor.yaml");
-  expect(dialog?.textContent).toContain("止めると data/map の地図が上書きされます。");
+  // lightweight-nav-stack#134 から、地図作成の保存は data/map を上書きしない。
+  expect(dialog?.textContent).toContain("data/map は上書きしません");
   expect(startRequestBodies(fetchMock)).toHaveLength(0);
   document.querySelector<HTMLButtonElement>('[data-role="confirm"]')?.click();
   await vi.waitFor(() => { expect(startRequestBodies(fetchMock)).toHaveLength(1); });
@@ -100,7 +101,7 @@ test("自己位置推定を選んだときは地図を上書きする旨を出�
   await vi.waitFor(() => { expect(panel.querySelector("select")).not.toBeNull(); });
   gate.enable();
   chooseOption(panel, "設定", "outdoor_nognss");
-  panel.querySelector("button")?.click();
+  panel.querySelector<HTMLButtonElement>("section button")?.click();
   expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("data/map");
   document.querySelector<HTMLButtonElement>('[data-role="confirm"]')?.click();
   await vi.waitFor(() => { expect(startRequestBodies(fetchMock)).toHaveLength(1); });
@@ -108,17 +109,17 @@ test("自己位置推定を選んだときは地図を上書きする旨を出�
   cleanUp();
 });
 
-test("動いている localization のモードと設定を表示し、選択欄は出さず、止めるときも上書きの旨を出す", async () => {
+test("動いている localization のモードと設定を表示し、選択欄は出さず、止めるときは保存先を出す", async () => {
   const running = { ...stoppedLocalization, running: true, started_at: "2026-12-02T00:00:00Z", image_tag: "example", mode: "mapping", params: "indoor" };
   const { panel, fetchMock, gate, cleanUp } = mountWithServices([running]);
-  await vi.waitFor(() => { expect(panel.querySelector("button")).not.toBeNull(); });
+  await vi.waitFor(() => { expect(panel.querySelector<HTMLButtonElement>("section button")).not.toBeNull(); });
   expect(panel.textContent).toContain("モード: 地図作成");
   expect(panel.textContent).toContain("設定: 室内");
   expect(panel.querySelector("select")).toBeNull();
-  expect(panel.querySelector('[data-control="map-overwrite-notice"]')).not.toBeNull();
+  expect(panel.querySelector('[data-control="map-save-notice"]')).not.toBeNull();
   gate.enable();
-  panel.querySelector("button")?.click();
-  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("止めると data/map の地図が上書きされます。");
+  panel.querySelector<HTMLButtonElement>("section button")?.click();
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("保存先: data/maps/map-<日時>/");
   // 地図作成の停止は、保存（save_map）を先に送る。停止はその結果を待ってから。
   document.querySelector<HTMLButtonElement>('[data-role="confirm"]')?.click();
   await vi.waitFor(() => { expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/save_map"]); });
@@ -141,9 +142,9 @@ test("409 のときは先に停止する旨を出す", async () => {
   vi.stubGlobal("fetch", fetchMock);
   const panel = document.createElement("div"); document.body.append(panel);
   const dispose = mountPanel(panel, { writeGate: gate } as PanelContext);
-  await vi.waitFor(() => { expect(panel.querySelector("button")).not.toBeNull(); });
+  await vi.waitFor(() => { expect(panel.querySelector<HTMLButtonElement>("section button")).not.toBeNull(); });
   gate.enable();
-  panel.querySelector("button")?.click();
+  panel.querySelector<HTMLButtonElement>("section button")?.click();
   document.querySelector<HTMLButtonElement>('[data-role="confirm"]')?.click();
   await vi.waitFor(() => { expect(panel.querySelector('[role="status"]')?.textContent).toContain("先に停止してください"); });
   dispose(); panel.remove(); vi.unstubAllGlobals();
@@ -157,10 +158,10 @@ test("状態が変わらない間は描き直さず、開いている選択欄�
   const selectBefore = panel.querySelector("select");
   await vi.advanceTimersByTimeAsync(6000);
   expect(panel.querySelector("select")).toBe(selectBefore);
-  panel.querySelector("button")?.click();
+  panel.querySelector<HTMLButtonElement>("section button")?.click();
   document.querySelector<HTMLButtonElement>('[data-role="confirm"]')?.click();
   await vi.advanceTimersByTimeAsync(100);
-  expect(panel.querySelector("button")?.disabled).toBe(false);
+  expect(panel.querySelector<HTMLButtonElement>("section button")?.disabled).toBe(false);
   cleanUp(); vi.useRealTimers();
 });
 
@@ -209,8 +210,8 @@ function statusText(panel: HTMLElement): string {
 }
 
 async function openStopDialog(panel: HTMLElement) {
-  await vi.waitFor(() => { expect(panel.querySelector("button")).not.toBeNull(); });
-  panel.querySelector("button")?.click();
+  await vi.waitFor(() => { expect(panel.querySelector<HTMLButtonElement>("section button")).not.toBeNull(); });
+  panel.querySelector<HTMLButtonElement>("section button")?.click();
 }
 
 function confirmDialog() {
@@ -250,12 +251,12 @@ test("保存が終わるまで止めず、進行を出し、成功してから�
   vi.useFakeTimers();
   const { panel, fetchMock, cleanUp } = mountMappingWithSaveMap([idleSaveMap, { ...idleSaveMap, state: "running", elapsed_seconds: 40 }, savedWithLoops]);
   await vi.advanceTimersByTimeAsync(100);
-  panel.querySelector("button")?.click();
+  panel.querySelector<HTMLButtonElement>("section button")?.click();
   confirmDialog();
   await vi.advanceTimersByTimeAsync(100);
   expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/save_map"]);
   expect(statusText(panel)).toContain("地図の保存を始めました");
-  expect(panel.querySelector("button")?.disabled).toBe(true);
+  expect(panel.querySelector<HTMLButtonElement>("section button")?.disabled).toBe(true);
   await vi.advanceTimersByTimeAsync(2000);
   // 進行は localization の行に出る（message は、ほかのサービスの結果のために空けておく）。
   expect(panel.querySelector('[data-control="save-map-status"]')?.textContent).toContain("経過 40 秒");
@@ -274,7 +275,7 @@ test("ノードがループを閉じなかった（loop closures: off）とき�
   const saved = { state: "succeeded", message: "saved 3 keyframes, 10 map points to /data/map; loop closures: off; 1.0 s", loop_closures: "off", elapsed_seconds: 1 };
   const { panel, cleanUp } = mountMappingWithSaveMap([idleSaveMap, saved]);
   await vi.advanceTimersByTimeAsync(100);
-  panel.querySelector("button")?.click();
+  panel.querySelector<HTMLButtonElement>("section button")?.click();
   confirmDialog();
   await vi.advanceTimersByTimeAsync(2100);
   expect(statusText(panel)).toContain("ループ閉じ込みは行われませんでした");
@@ -286,7 +287,7 @@ test("保存に失敗したら止めず、「止めない」を選ぶと停止�
   const failed = { state: "failed", message: "batch optimization with loop closures failed", loop_closures: null, elapsed_seconds: 30 };
   const { panel, fetchMock, cleanUp } = mountMappingWithSaveMap([idleSaveMap, failed]);
   await vi.advanceTimersByTimeAsync(100);
-  panel.querySelector("button")?.click();
+  panel.querySelector<HTMLButtonElement>("section button")?.click();
   confirmDialog();
   await vi.advanceTimersByTimeAsync(2100);
   const dialog = document.querySelector('[role="dialog"]');
@@ -298,7 +299,7 @@ test("保存に失敗したら止めず、「止めない」を選ぶと停止�
   await vi.advanceTimersByTimeAsync(100);
   expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/save_map"]);
   expect(statusText(panel)).toContain("停止はしていません");
-  expect(panel.querySelector("button")?.disabled).toBe(false);
+  expect(panel.querySelector<HTMLButtonElement>("section button")?.disabled).toBe(false);
   cleanUp();
 });
 
@@ -307,7 +308,7 @@ test("時間切れのあとは警告を出し、「ループなしで止める�
   const failed = { state: "failed", message: "no response within 900 s (the node may still be saving)", loop_closures: null, timed_out: true, elapsed_seconds: 900 };
   const { panel, fetchMock, cleanUp } = mountMappingWithSaveMap([idleSaveMap, failed]);
   await vi.advanceTimersByTimeAsync(100);
-  panel.querySelector("button")?.click();
+  panel.querySelector<HTMLButtonElement>("section button")?.click();
   confirmDialog();
   await vi.advanceTimersByTimeAsync(2100);
   expect(document.querySelector(".confirm-warning")?.textContent).toContain("ノードは保存を続けている可能性があります");
@@ -326,7 +327,7 @@ test("時間切れでない失敗の確認には、時間切れの警告を出�
   const failed = { state: "failed", message: "not in mapping mode", loop_closures: null, timed_out: false, elapsed_seconds: 1 };
   const { panel, cleanUp } = mountMappingWithSaveMap([idleSaveMap, failed]);
   await vi.advanceTimersByTimeAsync(100);
-  panel.querySelector("button")?.click();
+  panel.querySelector<HTMLButtonElement>("section button")?.click();
   confirmDialog();
   await vi.advanceTimersByTimeAsync(2100);
   expect(document.querySelector(".confirm-warning")).toBeNull();
@@ -341,7 +342,7 @@ test("停止が 409（保存が成功していない）のときは、その旨�
     return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([{ ...runningMapping, save_map: savedWithLoops }]) });
   });
   await vi.advanceTimersByTimeAsync(100);
-  panel.querySelector("button")?.click();
+  panel.querySelector<HTMLButtonElement>("section button")?.click();
   confirmDialog();
   await vi.advanceTimersByTimeAsync(100);
   expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/stop"]);
@@ -353,7 +354,7 @@ test("保存を始められなかった（409 など）ときは停止を送ら�
   vi.useFakeTimers();
   const { panel, fetchMock, cleanUp } = mountMappingWithSaveMap([idleSaveMap], { saveMapResponse: { ok: false, status: 409 } });
   await vi.advanceTimersByTimeAsync(100);
-  panel.querySelector("button")?.click();
+  panel.querySelector<HTMLButtonElement>("section button")?.click();
   confirmDialog();
   await vi.advanceTimersByTimeAsync(100);
   expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/save_map"]);
@@ -377,13 +378,13 @@ test("状態を続けて読めないときは、止めずに待つのをやめ�
   const dispose = mountPanel(panel, { writeGate: gate } as PanelContext);
   gate.enable();
   await vi.advanceTimersByTimeAsync(100);
-  panel.querySelector("button")?.click();
+  panel.querySelector<HTMLButtonElement>("section button")?.click();
   confirmDialog();
   await vi.advanceTimersByTimeAsync(2000 * 6);
   // 待つのをやめたあとの状態取得も失敗するので、最後の文は「取得できません」になる。どちらでも停止は送らない。
   expect(postedPaths(fetchMock)).toEqual(["/api/services/localization/save_map"]);
   expect(statusText(panel)).toContain("取得できません");
-  expect(panel.querySelector("button")?.disabled).toBe(false);
+  expect(panel.querySelector<HTMLButtonElement>("section button")?.disabled).toBe(false);
   dispose(); panel.remove(); vi.unstubAllGlobals(); vi.useRealTimers();
 });
 
@@ -391,12 +392,12 @@ test("保存中（ページを開き直した場合を含む）は停止を押�
   vi.useFakeTimers();
   const { panel, fetchMock, cleanUp } = mountMappingWithSaveMap([{ ...idleSaveMap, state: "running", elapsed_seconds: 75 }, savedWithLoops]);
   await vi.advanceTimersByTimeAsync(100);
-  expect(panel.querySelector("button")?.disabled).toBe(true);
+  expect(panel.querySelector<HTMLButtonElement>("section button")?.disabled).toBe(true);
   expect(panel.querySelector('[data-control="save-map-status"]')?.textContent).toContain("経過 75 秒");
   await vi.advanceTimersByTimeAsync(2000);
-  expect(panel.querySelector("button")?.disabled).toBe(false);
+  expect(panel.querySelector<HTMLButtonElement>("section button")?.disabled).toBe(false);
   expect(panel.querySelector('[data-control="save-map-status"]')?.textContent).toContain("loop closures: 4");
-  panel.querySelector("button")?.click();
+  panel.querySelector<HTMLButtonElement>("section button")?.click();
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("保存は済んでいます");
   expect(document.querySelector('[data-role="confirm"]')?.textContent).toBe("停止");
   confirmDialog();
@@ -416,7 +417,7 @@ test("保存を待つ間に localization が外から止まって idle に戻っ
   vi.useFakeTimers();
   const { panel, fetchMock, cleanUp } = mountMappingWithSaveMap([idleSaveMap, idleSaveMap]);
   await vi.advanceTimersByTimeAsync(100);
-  panel.querySelector("button")?.click();
+  panel.querySelector<HTMLButtonElement>("section button")?.click();
   confirmDialog();
   await vi.advanceTimersByTimeAsync(2100);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -457,7 +458,7 @@ test("保存を待つ間に書き込みのスイッチを切ったら、保存�
   vi.useFakeTimers();
   const { panel, fetchMock, gate, cleanUp } = mountMappingWithSaveMap([idleSaveMap, savedWithLoops]);
   await vi.advanceTimersByTimeAsync(100);
-  panel.querySelector("button")?.click();
+  panel.querySelector<HTMLButtonElement>("section button")?.click();
   confirmDialog();
   await vi.advanceTimersByTimeAsync(100);
   gate.disable();
@@ -473,7 +474,7 @@ test("失敗の確認を開いている間にスイッチを切ったら、「�
   const failed = { state: "failed", message: "boom", loop_closures: null, timed_out: false, elapsed_seconds: 30 };
   const { panel, fetchMock, gate, cleanUp } = mountMappingWithSaveMap([idleSaveMap, failed]);
   await vi.advanceTimersByTimeAsync(100);
-  panel.querySelector("button")?.click();
+  panel.querySelector<HTMLButtonElement>("section button")?.click();
   confirmDialog();
   await vi.advanceTimersByTimeAsync(2500);
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("地図の保存に失敗");
@@ -490,7 +491,7 @@ test("待つ間にスイッチが切れたら、失敗の確認も出さない",
   const failed = { state: "failed", message: "boom", loop_closures: null, timed_out: false, elapsed_seconds: 30 };
   const { panel, gate, cleanUp } = mountMappingWithSaveMap([idleSaveMap, failed]);
   await vi.advanceTimersByTimeAsync(100);
-  panel.querySelector("button")?.click();
+  panel.querySelector<HTMLButtonElement>("section button")?.click();
   confirmDialog();
   await vi.advanceTimersByTimeAsync(100);
   gate.disable();

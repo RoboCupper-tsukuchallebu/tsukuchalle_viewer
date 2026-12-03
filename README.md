@@ -394,7 +394,7 @@ service-manager は、ロボット PC の lightnav の `data/waypoints/`（`game
 | 設定 | `outdoor_nognss` | 屋外 GNSS なし。`/config/localization_outdoor_nognss.yaml` |
 | 設定 | `indoor` | 室内。`/config/localization_indoor.yaml` |
 
-- **地図作成を選んだ localization は、止めると `data/map` の地図が上書きされます。** 画面の注意書きと、起動・停止の確認画面に出ます。停止は Compose の SIGINT と猶予時間を使い、地図の保存を待ちます（lightnav の README では、停止だけでは `save_map` は呼ばれず、ループ閉じ込みなしの地図が保存されます。ループを閉じた地図が要るときは、止める前に `save_map` を呼びます。次の「止める前の save_map」の画面の操作で呼べます）。
+- **地図作成の地図は、止めても `data/map` を上書きしません**（lightweight-nav-stack#134、PR #136 から）。`data/maps/<名前>/` に別に保存し、止めるときに「上書きする」を選んだときだけ `data/map` を置き換えます（次の「地図の名前・上書きと保存した地図」）。画面の注意書きと、起動・停止の確認画面に出ます。停止は Compose の SIGINT と猶予時間を使い、地図の保存を待ちます（lightnav の README では、停止だけでは `save_map` は呼ばれず、ループ閉じ込みなしの地図が保存されます。ループを閉じた地図が要るときは、止める前に `save_map` を呼びます。次の「止める前の save_map」の画面の操作で呼べます）。
 - 画面（ブラウザ）が送るのは識別子だけです。サーバ（`service-manager/manager.py`）が許可リストで環境変数に変換し、`docker compose up -d --no-deps localization` に渡します。パスや任意の文字列は受け付けません。不正な値は 400 で拒否します。
 - 稼働中の localization に起動を求めると 409 で拒否します。モードや設定を変えるときは、先に停止してください（起動し直しで動いている地図作成が止まるのを防ぐためです）。
 - 今動いているモードと設定は、コンテナの起動引数（`mode:=`、`params_file:=`）から読み取ります。許可リストに無い値（手で起動した設定など）は「不明」と表示します。
@@ -420,6 +420,31 @@ service-manager は、ロボット PC の lightnav の `data/waypoints/`（`game
 - 保存を始められるのは、動いていて、モードが `mapping` と分かる localization だけです（手で起動してモードが不明なものは、409 で断ります）。
 
 nav の API（nginx の `/api/services` の先）: `GET /services/nav/config` は、許可リストの項目の、効いている値（`values`: ノード名 → 名前 → 数、どちらのファイルにも無ければ `null`）、値の出どころ（`sources`: `robot.yaml` / `robot.local.yaml` / `null`）、読んだファイルの `sha256`、`robot.yaml` が編集できない書き方の項目（`unreadable`）、書き込めるか（`writable`）を返します。`POST /services/nav/config` は本文 `{"base_sha256": "<GET の sha256>", "changes": [{"node": "...", "name": "...", "value": <数>}]}`（`Content-Type: application/json`、4096 バイトまで。400: 許可リスト・範囲・順序・桁数の違反、409: ファイルが読んだあとに変わった・`robot.local.yaml` が viewer の形でない・読み取り専用・`robot.yaml` が無い）で、`{"ok": true, "backup": "<写しの名前。新しく作ったときは null>", "is_created": <bool>, "sha256": "<新しいハッシュ>", "diff": "<robot.local.yaml の unified diff>", "changes": [{"node", "name", "before", "before_source", "after"}]}` を返します。`POST /services/nav/restart`（本文なし）は、mission が `FOLLOWING` / `PLANNING` のとき・確かめられないとき・nav が止まっているとき・safety_gate を deactivate できないときは 409、そうでなければ safety_gate を deactivate してから `docker compose restart nav` を行い 200 を返します（ノードが active になったかは、この応答では分かりません）。`GET /services/nav/lifecycle` は、nav の 6 つのノードの lifecycle の状態（`nodes`: 名前 → `active` など、読めなければ `null`）と `all_active` を返します。
+
+#### 地図の名前・上書きと保存した地図（lightweight-nav-stack#134）
+
+地図作成（`mapping`）で動いている localization の行に、「名前」の欄と「上書きする」（既定は外す）を出します（保存が済むと消えます）。止めるときの保存は、lightnav の `/localization_node/save_map_with_options`（`lightnav_msgs/srv/SaveMap`）を同じ流れ（バックグラウンド・2 秒ごとに状態を読む）で呼びます。
+
+| 選び方 | 保存先 |
+| --- | --- |
+| 名前を入れる | `data/maps/<名前>/`。名前は英数字・`-`・`_` の 1〜64 文字（lightnav と同じ規則）。同じ名前があれば、service-manager が保存の前に 409 で断ります（失敗の確認で「ループなしで止める」を勧めないため）。画面はその理由を出し、停止しません |
+| 名前が空 | `data/maps/map-YYYYMMDD-HHMM/`（日時はコンテナの時刻） |
+| 上書きする | `data/map` を置き換えます。今の `data/map` は `data/maps/map-<日時>-replaced/` に移します（消しません）。名前の欄は使えなくなります |
+
+- 確認画面に保存先を出し、結果には lightnav が返す `saved_directory` を添えます。
+- 保存に失敗して「ループなしで止める」を選ぶと、停止時の保存（lightnav の既定、日時の名前で別に保存）になり、名前と「上書きする」は使われません。確認画面にそう出します。
+
+サービスのタブの「保存した地図」で「地図の一覧を読み込む」を押すと、`data/maps/` の地図を新しい順に出します（読むだけ。書き込みのスイッチは要りません）。退避した地図（`*-replaced`）と、`map.pcd`・`map.yaml` が無いものは、その旨を添えます。作業中の隠しディレクトリ（`.saving-*`・`.using-*`）、シンボリックリンク、lightnav が断る名前は出しません。
+
+「この地図を使う」は、lightnav の `/localization_node/use_map`（`lightnav_msgs/srv/UseMap`）を呼び、選んだ地図を `data/map` に入れて読み直します（今の `data/map` は `-replaced` に退避）。
+
+- 押せるのは、書き込みのスイッチが入っていて、localization が自己位置推定（`localization` モード）で動いているときだけです。**地図作成中は押せず、service-manager も 409 で断ります。** `map.pcd` が無い地図も押せません。
+- 確認画面を必ず出します（走行中は使わない、読み直したあとは初期位置を設定し直す）。
+- service-manager は応答を待ちます（コンテナの中の上限は 120 秒。nginx の 180 秒より前に終わります）。操作のロックは、呼ぶ前の確かめ（localization が自己位置推定で動いているか）の間だけ持ちます。呼んでいる間は、localization の起動・停止と、もう 1 つの「この地図を使う」を 409 で断ります。drive・teleop などほかのサービスの操作は待たされません（保存と同じ考え方です）。
+
+API: `GET /services/maps` は `{"maps": [{"name", "modified_at", "is_replaced", "has_map_pcd", "has_map_yaml"}]}`（更新時刻の新しい順、最大 200 件。GET 以外は 405、`data/maps` が無ければ 409）。場所は `LIGHTNAV_DIR/data/maps` に固定です（lightnav の `saved_maps_dir` が既定のときの場所）。`POST /services/localization/save_map` の本文は任意で、付けるときは `{"name": "<名前か空>", "overwrite": true | false}`（この 2 つだけ。名前と `true` は一緒に使えません）。本文なしは今までどおり `~/save_map`（Trigger）です。`save_map` の状態には `saved_directory` が付きます。`POST /services/localization/use_map` は本文 `{"name": "<名前>"}` で、成功は 200 と `{"ok": true, "message", "replaced_directory"}`、lightnav が断ったとき・動いていない・地図作成中は 409、呼べなかった・時間切れは 502 です。
+
+書き込み用の foxglove_bridge の許可リスト（tsukuchalle_description）は変えていません。ビューアはこの 2 つのサービスを bridge では呼ばず、service-manager がコンテナの中で `ros2 service call` を呼ぶためです。
 
 API（nginx の `/api/services` の先）: `POST /services/localization/start` は本文に `{"mode": "<識別子>", "params": "<識別子>"}`（`Content-Type: application/json`、`mode` と `params` の 2 つだけ）が必須です。`POST /services/localization/stop` の本文は任意で、付けるときは `{"without_loop_closure": true | false}`（`Content-Type: application/json`、この 1 つだけ）です。他のサービスの操作は本文を付けません。`GET /services` の localization には `mode` と `params`（動いていないときは `null`）が付きます。`POST /services/localization/save_map`（本文なし）は、保存をバックグラウンドで始めて 202 を返します（動いていない・`mapping` でない・保存中は 409）。結果は `GET /services` の localization の `save_map`（`state`: `idle` / `running` / `succeeded` / `failed`、`message`、`loop_closures`（`"off"`、本数の文字列、不明は `null`）、`elapsed_seconds`）で読みます。**`mapping` で動いている localization への `POST /services/localization/stop` は、直近の `save_map` が成功していなければ 409 で断ります**（本文の `error` に理由。保存中、保存が済んでいない、直近が失敗、のどれか）。直近の `save_map` が失敗・時間切れのときだけ、`{"without_loop_closure": true}` で止められます（ループ閉じ込みなしの保存になります）。保存を呼ぶ前や保存中は、このフラグがあっても 409 です。`localization` モードやモードが不明な localization、動いていない localization の停止は、これまでどおり本文なしで止まります。`save_map` の `timed_out` は、待つ上限を超えたときに `true` です。保存したあとに localization が外から（ターミナルなどで）起動し直されたときは、そのコンテナの結果ではないので、保存の状態は `idle` に戻ります。以前の `localization_mapping` と `localization_localization` は無くなりました（ビューアの画面と service_manager を同じ版にしてください）。
 
