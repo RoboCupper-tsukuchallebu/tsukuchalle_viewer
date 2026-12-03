@@ -47,3 +47,28 @@ describe("waypointStore.setPosition", () => {
     expect(listener).not.toHaveBeenCalled();
   });
 });
+
+describe("waypointStore.replaceAll", () => {
+  it("一覧を渡した点（順番どおり）で置き換え、購読者に 1 回通知する", () => {
+    waypointStore.add(1, 2);
+    const listener = vi.fn();
+    const release = waypointStore.subscribe(listener);
+
+    waypointStore.replaceAll([{ x: 5, y: 6, arrival_radius_m: 0 }, { x: 7, y: 8, arrival_radius_m: 0 }]);
+    release();
+
+    expect(waypointStore.get()).toEqual([{ x: 5, y: 6, arrival_radius_m: 0 }, { x: 7, y: 8, arrival_radius_m: 0 }]);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it("渡した配列と点を後から書き換えても、一覧は変わらない（不変更新）", () => {
+    const source = [{ x: 1, y: 2, arrival_radius_m: 0 }];
+    const before = waypointStore.get();
+
+    waypointStore.replaceAll(source);
+    source[0] = { x: 9, y: 9, arrival_radius_m: 9 };
+
+    expect(waypointStore.get()).toEqual([{ x: 1, y: 2, arrival_radius_m: 0 }]);
+    expect(before).toEqual([]);
+  });
+});
