@@ -153,6 +153,22 @@ TF の購読はアプリ起動時にストアが保持します。3D タブを�
 - 動かすのは画面の中の編集なので、書き込みスイッチは要りません（送信にだけ要ります）。
 - 送信済みの mission には影響しません。mission が受理されたあとに一覧を変えると、一覧の下に「送信済みの mission には反映されていません」と出ます。「mission に送信」で送り直すと反映され、注意は消えます。送信の確認画面には、前回送った内容から変わった点（番号と変更前→変更後）が出ます。一度も送っていないときは「前回送った内容: なし」と出ます。
 
+各点には、3D の上に橙色の番号（1 始まり）が出ます。ゲームパッドの点の番号（黄緑）とは色で見分けます。一覧の各行にも同じ番号が付き、並べ替え・削除のたびに付け直します（Issue #39）。
+
+「YAML を保存」は、今の一覧を lightnav の `send_waypoints` が読む形の YAML としてブラウザからダウンロードします（`waypoints_<UTC の日付>_<時刻>.yaml`）。ロボットには送らず、一覧も変えません。点が 0 個のあいだは押せません（`send_waypoints` が 0 点のファイルを断るため）。形は lightnav の `waypoint_files.py` に合わせています。
+
+```yaml
+frame_id: map
+waypoints:
+- x: 1.500000
+  y: -2.000000
+  arrival_radius_m: 0.800000
+```
+
+- 最上位の欄の名前は **`waypoints`** です（Issue #39 の本文は `points` と書いていますが、lightnav が読み書きするのは `waypoints` で、コードに合わせています）。
+- 数は必ず小数点つきの固定の桁（小数 6 桁）で書きます。`1e-7` のような小数点の無い指数表記は、PyYAML が文字列として読み、lightnav に断られるためです。
+- YAML の読み込み（ブラウザのファイル、ロボットの `data/waypoints/`）は、YAML を読む依存が無いため、このブランチではまだ入っていません（新しい依存は承認が要るため）。ロボット側の一覧・取得の API だけは入っています（次の節）。
+
 書き込みスイッチを有効にし、「mission に送信」から内容と注意を確認して送信します。スイッチは再読み込みすると無効に戻ります。確認画面では Enter で送信されません。
 
 #### ゲームパッドの点の取り込み（Waypoints パネル）
@@ -314,9 +330,24 @@ lightnav_sim と書き込み用 bridge を起動し、点群を購読したま�
 
 ### サービス管理
 
-`.env` の `SERVICE_MANAGER_PORT`、`DRIVERS_DIR`、`LIGHTNAV_DIR`、`BAGS_DIR` を設定します。各ディレクトリはロボット PC 上に作成済みの絶対パスを指定します。前二者はそれぞれ対象の `compose.yaml` と `.env` を含むディレクトリです。Compose が相対 bind mount をホスト側で正しく解決できるよう、管理コンテナには同じ絶対パスで読み取り専用にマウントし、`--project-directory` を指定します。対象プロジェクトの `.env` を Compose が読みます。
+`.env` の `SERVICE_MANAGER_PORT`、`DRIVERS_DIR`、`LIGHTNAV_DIR`、`BAGS_DIR` を設定します（`WAYPOINTS_DIR` は任意で、次の「waypoint の YAML の一覧と取得」）。各ディレクトリはロボット PC 上に作成済みの絶対パスを指定します。前二者はそれぞれ対象の `compose.yaml` と `.env` を含むディレクトリです。Compose が相対 bind mount をホスト側で正しく解決できるよう、管理コンテナには同じ絶対パスで読み取り専用にマウントし、`--project-directory` を指定します。対象プロジェクトの `.env` を Compose が読みます。
 
 サービス管理は Docker ソケットを扱うため、**root と同等の権限**を持ちます。管理 API はループバックだけで待ち受け、nginx の `/api/services` は Host と Origin の許可リストで制限します。GET で Origin が無い場合は Referer の origin を検査し、どちらも無ければ拒否します。cross-site の要求も拒否します。許可リストに登録するのは信頼できる接続先だけにしてください。書き込みスイッチは既定で無効で、各操作に確認画面が出ます。画面の停止は非常停止ではありません。
+
+#### waypoint の YAML の一覧と取得（読み取り専用、Issue #39）
+
+service-manager は、ロボット PC の lightnav の `data/waypoints/`（`gamepad_waypoints` や `record_waypoints` の出力）を読むだけの API を持ちます。書き込み・削除はありません（GET 以外は 405）。nginx の `/api/services/` の下にあるので、nginx の設定は変わりません。
+
+| 要求 | 応答 |
+|---|---|
+| `GET /api/services/waypoints` | `{"files": [{"name", "size_bytes", "modified_at"}]}`。名前の新しい順（`gamepad_<日付>_<時刻>.yaml` は日時順）、最大 200 件 |
+| `GET /api/services/waypoints/<name>` | `{"name", "size_bytes", "text"}`。`text` はファイルの中身そのまま（UTF-8） |
+
+- 場所は `.env` の `WAYPOINTS_DIR` です。空なら `LIGHTNAV_DIR/data/waypoints`（lightnav の compose が `./data:/data` で作る場所）です。service-manager の compose は、この場所を読み取り専用でマウントします。
+- **起動の前に `mkdir -p <LIGHTNAV_DIR>/data/waypoints` を、lightnav を動かすユーザーで実行してください。** マウントは `create_host_path: false` なので、無いと service-manager の起動が止まります。root 所有で作らせないための設定です（lightnav は一般ユーザーで動くため、root 所有だと `gamepad_waypoints` が書けなくなります）。なお `LIGHTNAV_DIR` は丸ごと読み取り専用でマウントされているので、この場所はもともと service-manager から見えています。専用のマウントは、場所を環境変数で変えられるようにするためのものです。
+- ブラウザが送るのは名前だけで、パスは送りません。名前は `[A-Za-z0-9_][A-Za-z0-9_.-]{0,95}` に `.yaml` か `.yml` が付いた形だけを受け、`..`・`/`・`\`・`%`・先頭の `.`・絶対パスは 400（パスの区切りが 2 つ以上あるものは 404）です。
+- ファイルは `O_NOFOLLOW` で開くので、シンボリックリンクは（ディレクトリの中を指すものも）追いません。ディレクトリ・名前つきパイプ・通常のファイルでないもの、1 MiB を超えるもの、UTF-8 でないものは 409 で断ります。一覧はシンボリックリンクと通常のファイルでないものを出しません。
+- ディレクトリが無いときは、作らずに 409 を返します。
 
 #### localization のモードと設定
 
