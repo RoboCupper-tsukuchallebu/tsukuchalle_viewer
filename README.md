@@ -344,7 +344,7 @@ service-manager は、ロボット PC の lightnav の `data/waypoints/`（`game
 | `GET /api/services/waypoints/<name>` | `{"name", "size_bytes", "text"}`。`text` はファイルの中身そのまま（UTF-8） |
 
 - 場所は `.env` の `WAYPOINTS_DIR` です。空なら `LIGHTNAV_DIR/data/waypoints`（lightnav の compose が `./data:/data` で作る場所）です。service-manager の compose は、この場所を読み取り専用でマウントします。
-- **起動の前に `mkdir -p <LIGHTNAV_DIR>/data/waypoints` を、lightnav を動かすユーザーで実行してください。** マウントは `create_host_path: false` なので、無いと service-manager の起動が止まります。root 所有で作らせないための設定です（lightnav は一般ユーザーで動くため、root 所有だと `gamepad_waypoints` が書けなくなります）。なお `LIGHTNAV_DIR` は丸ごと読み取り専用でマウントされているので、この場所はもともと service-manager から見えています。専用のマウントは、場所を環境変数で変えられるようにするためのものです。
+- **起動の前に `mkdir -p <LIGHTNAV_DIR>/data/waypoints` を、lightnav を動かすユーザーで実行してください。** マウントは `create_host_path: false` なので、無いと service-manager の起動が止まります。root 所有で作らせないための設定です（lightnav は一般ユーザーで動くため、root 所有だと `gamepad_waypoints` が書けなくなります）。なお `LIGHTNAV_DIR` は丸ごと読み取り専用でマウントされているので、この場所はもともと service-manager から見えています。専用のマウントは、場所を環境変数で変えられるようにするためのものです。専用の（入れ子の）マウントは、起動したときのディレクトリを掴み続けるので、ロボット側で `data/waypoints` を移したり作り直したりしたときは、service-manager を再起動するまで古いほうの中身が見えます。
 - ブラウザが送るのは名前だけで、パスは送りません。名前は `[A-Za-z0-9_][A-Za-z0-9_.-]{0,95}` に `.yaml` か `.yml` が付いた形だけを受け、`..`・`/`・`\`・`%`・先頭の `.`・絶対パスは 400（パスの区切りが 2 つ以上あるものは 404）です。
 - ファイルは `O_NOFOLLOW` で開くので、シンボリックリンクは（ディレクトリの中を指すものも）追いません。ディレクトリ・名前つきパイプ・通常のファイルでないもの、1 MiB を超えるもの、UTF-8 でないものは 409 で断ります。一覧はシンボリックリンクと通常のファイルでないものを出しません。
 - ディレクトリが無いときは、作らずに 409 を返します。

@@ -4,6 +4,8 @@ import { waypointStore } from "../../store/waypointStore.ts";
 import { formatWaypointsYaml, waypointFileName } from "./waypointYaml.ts";
 
 const yamlMediaType = "text/yaml;charset=utf-8";
+/** click の直後に revoke すると、Safari や Firefox でダウンロードが取り消されることがある。ブラウザが読み始めるまで待つ。 */
+const revokeDelayMs = 30_000;
 
 export type WaypointFileControl = {
   element: HTMLElement;
@@ -16,7 +18,7 @@ function downloadTextFile(fileName: string, text: string): void {
   anchor.href = url;
   anchor.download = fileName;
   anchor.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => { URL.revokeObjectURL(url); }, revokeDelayMs);
 }
 
 export function createWaypointFileControl(): WaypointFileControl {
