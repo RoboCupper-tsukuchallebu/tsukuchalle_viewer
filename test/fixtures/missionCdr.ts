@@ -20,7 +20,12 @@ uint32 start_index
 MSG: lightnav_msgs/Waypoint
 float64 x
 float64 y
-float64 arrival_radius_m`;
+float64 arrival_radius_m
+string profile
+uint8 arrival_action
+float32 wait_s
+bool align_heading
+float32 heading_rad`;
 export const goalBytes = new Uint8Array(fixtureBytes.goalBytes);
 export const resultResponseSchema = `int8 status
 lightnav_msgs/Result result

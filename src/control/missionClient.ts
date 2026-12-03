@@ -2,20 +2,33 @@ import type { FoxgloveClient } from "../connection/foxgloveClient.ts";
 import { createCdrDecoder, createCdrEncoder } from "../decoding/channelDecoder.ts";
 import { createInitialPoseRequest, parseInitialPoseResponse, setInitialPoseServiceName, setInitialPoseTimeoutMs, type InitialPose, type InitialPoseResponse } from "./initialPose.ts";
 import { findRequestFieldProblems } from "./requestFieldCheck.ts";
+import { behaviorOf, findGoalProblem } from "./waypointArrival.ts";
 
 const serviceTimeoutMs = 5000;
 const goalIdBytes = 16;
 export const actionRoot = "/lightnav/mission/follow_waypoints/_action";
-export type Waypoint = { x: number; y: number; arrival_radius_m: number };
+/**
+ * 一覧の点。到着時の行動（Issue #108）の欄は省略でき、省略は従来の動き（通過・待たない・向きなし）。
+ * heading_rad は map 座標系の向き（rad）。画面では度で入力する。
+ */
+export type Waypoint = {
+  x: number;
+  y: number;
+  arrival_radius_m: number;
+  profile?: string;
+  arrival_action?: number;
+  wait_s?: number;
+  align_heading?: boolean;
+  heading_rad?: number;
+};
 
+/** lightnav_msgs/Waypoint の全欄。bridge の schema と欄が過不足なく合うよう、省略した欄も既定の値で埋める。 */
 export function createGoal(waypoints: readonly Waypoint[]) {
-  const invalid = waypoints.some((point) =>
-    !Number.isFinite(point.x) || !Number.isFinite(point.y) ||
-    !Number.isFinite(point.arrival_radius_m) || point.arrival_radius_m < 0,
-  );
-  if (waypoints.length === 0 || invalid) throw new Error("waypoint が不正です");
+  const problem = findGoalProblem(waypoints);
+  if (problem) throw new Error(`waypoint が不正です: ${problem}`);
   const uuid = crypto.getRandomValues(new Uint8Array(goalIdBytes));
-  return { goal_id: { uuid }, goal: { waypoints: waypoints.map((point) => ({ ...point })), start_index: 0 } };
+  const messages = waypoints.map((point) => ({ x: point.x, y: point.y, arrival_radius_m: point.arrival_radius_m, ...behaviorOf(point) }));
+  return { goal_id: { uuid }, goal: { waypoints: messages, start_index: 0 } };
 }
 
 export class MissionClient {
@@ -56,7 +69,8 @@ export class MissionClient {
    * CDR では入れ子の構造体も欄が並ぶだけなので、平らに書いたバイト列は ROS の SendGoal_Request と同じになる。
    */
   sendGoal(goal: ReturnType<typeof createGoal>) {
-    return this.call(`${actionRoot}/send_goal`, { goal_id: goal.goal_id, ...goal.goal }, serviceTimeoutMs);
+    // 厳密に確かめる: bridge の Waypoint の型に到着時の行動の欄が無い（古い lightnav）と、欄を黙って落として「通過」で送ってしまう。
+    return this.call(`${actionRoot}/send_goal`, { goal_id: goal.goal_id, ...goal.goal }, serviceTimeoutMs, true);
   }
 
   /** 応答も平らで、status の後ろに Result の欄（success、message、reached_count）が並ぶ。 */

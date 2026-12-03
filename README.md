@@ -153,6 +153,54 @@ TF の購読はアプリ起動時にストアが保持します。3D タブを�
 - 動かすのは画面の中の編集なので、書き込みスイッチは要りません（送信にだけ要ります）。
 - 送信済みの mission には影響しません。mission が受理されたあとに一覧を変えると、一覧の下に「送信済みの mission には反映されていません」と出ます。「mission に送信」で送り直すと反映され、注意は消えます。送信の確認画面には、前回送った内容から変わった点（番号と変更前→変更後）が出ます。一度も送っていないときは「前回送った内容: なし」と出ます。
 
+各点には、3D の上に橙色の番号（1 始まり）が出ます。ゲームパッドの点の番号（黄緑）とは色で見分けます。一覧の各行にも同じ番号が付き、並べ替え・削除のたびに付け直します（Issue #39）。
+
+「YAML を保存」は、今の一覧を lightnav の `send_waypoints` が読む形の YAML としてブラウザからダウンロードします（`waypoints_<UTC の日付>_<時刻>.yaml`）。ロボットには送らず、一覧も変えません。点が 0 個のあいだは押せません（`send_waypoints` が 0 点のファイルを断るため）。形は lightnav の `waypoint_files.py` に合わせています。
+
+```yaml
+frame_id: map
+waypoints:
+- x: 1.500000
+  y: -2.000000
+  arrival_radius_m: 0.800000
+```
+
+- 最上位の欄の名前は **`waypoints`** です（Issue #39 の本文は `points` と書いていますが、lightnav が読み書きするのは `waypoints` で、コードに合わせています）。
+- 数は必ず小数点つきの固定の桁（小数 6 桁）で書きます。`1e-7` のような小数点の無い指数表記は、PyYAML が文字列として読み、lightnav に断られるためです。
+- 到着時の行動の欄（次の節）は、既定の動き（通過・待たない・向きなし）の点には書かず、既定以外のときだけ lightnav の `waypoint_to_dict` と同じ書き方で足します（`arrival_action: wait`、`wait_s`、`align_heading: true` と `heading_rad`、`profile`）。
+- 保存しようとした一覧に、lightnav が読み込みで止める点（待つ秒数が範囲外、通過と向き合わせの組み合わせなど）があると、保存せず、何番目かと理由を出します。
+
+#### YAML の読み込み（Waypoints パネル）
+
+「YAML ファイルから読み込む」（ブラウザのファイル）と、「ロボットの waypoint」の「一覧を読み込む」→ 選んで「選んだファイルを取り込む」（ロボット PC の `data/waypoints/`。service-manager の読み取り専用 API、次の節）は、同じ検査を通して**一覧を置き換えます**（追記ではありません）。
+
+- 検査は lightnav の `parse_waypoints_document` に合わせています。`frame_id` は `map` だけ（無ければ `map`）、`waypoints` は 1 点以上の配列、`x`・`y`・`arrival_radius_m`（0 以上）は有限の数、到着時の行動の欄は契約どおり。`yaw`・`stamp`・`position_std_m` は、lightnav と同じく、null でなければ有限の数かを調べます（値は一覧の点には持たせません）。合わなければ取り込まず、画面に理由を出します（何番目の欄かを含む）。lightnav が読み込みで断るファイルは、ここでも断ります。逆に、lightnav が読めてもここでは断る書き方があります（次の YAML の版の注意）。
+- 知らない欄（`recorded_with`・`correction_m`・`flagged` など）は読み飛ばします。将来 lightnav が欄を増やしても、読み込みは壊れません。
+- 一覧に点があるときは、置き換える前に確認の画面を出します。確認している間に一覧が変わったときは、取り込みません。
+- 取り込みは一覧を置き換えるだけで、mission には送りません。送るには、これまでどおり「mission に送信」の確認を通します。
+- 読み込みには npm の `yaml`（eemeli/yaml、ISC、2.9.1 に固定）を使います。サイズは 1 MiB まで。
+- `points:` という欄は読みません（lightnav が読むのは `waypoints:` です）。
+
+#### 点ごとの到着時の行動（lightnav の Issue #108）
+
+一覧の各点に、「到着時」（通過・止まる・待つ・一時停止）、「待つ秒」（0〜600。「待つ」のときだけ入力できます）、「向きを合わせる」と「向き °」（度で入力し、rad で送ります。3D に向きの矢印を出します）を設定できます。何も設定しない点は、これまでどおりの動き（中間点は通過、最後の点は止まる）です。
+
+- 意味は lightnav の `Waypoint.msg` と `lightnav_mission` の README に合わせています。通過 = 止まらず次の区間へ、止まる = 止まってすぐ次へ、待つ = 止まって `wait_s` 秒待つ、一時停止 = 止まって PAUSED（既存の「再開」で次へ）。**最後の点の「通過」は、lightnav では「止まる」として動きます**（送信の確認画面にも出します）。
+- 送る前に、lightnav の `find_waypoint_problem` と `find_unsupported_feature` と同じ検査をします。不正な点（待つ秒数が範囲外、通過と向き合わせの組み合わせなど）があると、確認の画面も出さず、送らずに理由（何番目か）を出します。
+- **向き合わせ（`align_heading`）は、今の lightnav が送信時に拒否します**（controller にその場で向きを合わせるモードが無いため）。画面で設定でき、YAML の保存・読み込みでも保ちますが、送るときは「未対応」と出して送りません。lightnav が対応したら、`src/control/waypointArrival.ts` の `findUnsupportedFeature` から外します。
+- MANUAL（手動区間）と `profile` も lightnav がまだ拒否するので、選択肢には出していません。YAML から読んだ点にあれば、一覧に表示して、送れない旨を出します。
+- goal は `lightnav_msgs/Waypoint` の全欄（`profile`・`arrival_action`・`wait_s`・`align_heading`・`heading_rad` を含む）で組みます。bridge が広告した Waypoint の型に、これらの欄が無い（古い lightnav）と、欄が黙って落ちて「通過」で走るのを避けるため、送らずに断ります（lightnav を更新してください）。型との一致は `test/fixtures/missionCdr.json`（lightnav の PR #131 のあとの型で rclpy が作ったバイト列）と `test/fixtures/bridgeMissionSchemas.ts` で固定しています。
+- **デプロイの順番**: 送信の照合を厳密にしたので、古い lightnav（Issue #108 の PR #131 より前）につなぐと、既定の点だけの goal も含めて送れません（理由は画面に出ます）。lightnav を先に（または同時に）更新してください。
+- 書き込み用 bridge の許可リスト（tsukuchalle_description の `config/foxglove_bridge_write.yaml`）は、サービスの名前（`send_goal`・`cancel_goal`・`get_result`・`pause`・`resume`）で許可していて、Waypoint の欄には依存しないので、変更は要りません。
+- YAML は YAML 1.2 として読みます（`yaml` の既定）。lightnav の PyYAML は YAML 1.1 なので、同じ文字でも値が違うことがあります（たとえば `x: 010` は、YAML 1.2 では 10、PyYAML では 8 進数の 8）。取り込んだ点はそのまま送れるので、送ったときに位置が変わらないよう、両方で同じ値になる書き方だけを受けます。`yaml.safe_dump` が書いたファイル（`1.0e-07` などを含む）は、すべて読めます。
+  - 数の欄（`x`・`y`・`arrival_radius_m`・`wait_s`・`heading_rad`・`yaw`・`stamp`・`position_std_m`）は、10 進の書き方だけ: `3`、`-2`、`+3`、`1.5`、`1.0e-07`。0 で始まる整数（`010`）、`0x`・`0o`・`0b`、`_` や `:` を含む数、小数点の無い指数（`1e-7`）、指数の符号の無いもの（`1.0e7`）、`.5`・`-.5`・`1.` は断ります（PyYAML では値が違うか、文字列になるか、確かめていない形です）。別名（`*a`）の数も断ります。
+  - `arrival_action` の数は整数の書き方だけ（`2.0` は PyYAML では小数なので lightnav が断ります）。名前（`wait` など）はこれまでどおりです。
+  - `profile` は、引用符の無いときは英字か `_` で始まり、英数字・`_`・`-` だけで、`yes`・`no`・`on`・`off`・`true`・`false`・`null`（大文字を含む）でない形だけ。それ以外は引用符で囲んでください（`profile: 'yes'`）。
+  - `align_heading: yes` / `off` は、ここでは文字列として断ります（`true` / `false` と書いてください）。
+  - 重複したキー、複数の文書（`---`）、解決できないタグ（`!!float 1`・`!foo`）、`<<` による併合は断ります。
+  - `<<` による併合は、最上位の辞書と各点の辞書に `<<` のキー（引用符つきの `'<<'` も）があれば断ります。`yaml`（YAML 1.2）は併合せず `<<` をただのキーとして黙って読み飛ばしますが、lightnav の PyYAML は併合するので、到着時の行動・到達半径・`frame_id` が lightnav と黙って違ってしまうためです。欄は直接書いてください。
+- mission の feedback の `state` は、`WAITING`（到着した点で待機中）と `PAUSED`（一時停止中）に説明を添えて表示します。`ALIGNING` は、向き合わせが入ったときのために備えた表示です（今の lightnav の feedback には出ません）。
+
 書き込みスイッチを有効にし、「mission に送信」から内容と注意を確認して送信します。スイッチは再読み込みすると無効に戻ります。確認画面では Enter で送信されません。
 
 #### ゲームパッドの点の取り込み（Waypoints パネル）
@@ -168,7 +216,7 @@ TF の購読はアプリ起動時にストアが保持します。3D タブを�
 - 確認の画面を待っている間に、点が変わった・サービスが止まったときは、確認した内容と違うので取り込みません（理由を出します）。
 - 取り込みは一覧を置き換えるだけで、送信しません。取り込んだ後は、今までと同じく、ドラッグ・x・y・到達半径の修正・削除ができ、送信は「mission に送信」を人が押したときだけです（書き込みのスイッチと確認画面は今までどおり）。
 - 地図作り（mapping）中に登録した点は最適化前の座標なので、ずれることがあります（lightnav の `refine_waypoints` を通すと直ります）。ボタンの近くに、この注意を 1 行出します。
-- YAML の読み込みと `refine_waypoints` の実行はしません。Path の読み方は 3D の表示と同じ `extractPathPoints`（`src/panels/3d/pathLayer.ts`）を使い、取り込み側は `src/panels/waypoints/gamepadImport.ts` です。
+- `refine_waypoints` の実行はしません。Path の読み方は 3D の表示と同じ `extractPathPoints`（`src/panels/3d/pathLayer.ts`）を使い、取り込み側は `src/panels/waypoints/gamepadImport.ts` です。
 
 3D 側の実装は `src/panels/3d/handleDrag.ts` で、`viewApi.ts` の `registerDragHandles({ handles, onPreview, onCommit, onCancel })` に点を持つパネルが登録します（Waypoints パネルが使っています）。
 
@@ -208,7 +256,7 @@ lightnav_sim と書き込み用 bridge を起動し、点群を購読したま�
 - サービスが止まった（unadvertise・切断）と、3D の点を消します。再び advertise され、再送の 1 通が届くと戻ります。
 - 表示フレームへは、走行経路と同じく Path の frame（map）からの TF で動かします。TF が無いときは隠し、状態の行に理由を出します。
 - OFF にすると 3D の点を消し、この表示のための参照を手放します。取得元は参照カウントで共有されるので、Waypoints パネルが開いている間（3D と同じタブに常にあります）は、実際の購読は続きます。そのため ON に戻すと、再送を待たず、取得元が持つ値がすぐ出ます。
-- Waypoints パネルへの取り込みは、次の「ゲームパッドの点の取り込み（Waypoints パネル）」を参照してください。YAML の読み込みはしません。
+- Waypoints パネルへの取り込みは、次の「ゲームパッドの点の取り込み（Waypoints パネル）」を参照してください。YAML の読み込みは、前の節の「YAML の読み込み」です。
 
 その場で回り続けるときの見方の例: 追従が `BLOCKED`・層が `LAYER_AVOID` で、`/cmd_vel_raw` が「その場旋回」、回避の候補がすべて赤なら、controller が実行可能な弧を見つけられていません。却下の理由と、障害物の行（stop・slow の占有、古い入力）、赤いセルの位置を見比べます。
 
@@ -314,9 +362,25 @@ lightnav_sim と書き込み用 bridge を起動し、点群を購読したま�
 
 ### サービス管理
 
-`.env` の `SERVICE_MANAGER_PORT`、`DRIVERS_DIR`、`LIGHTNAV_DIR`、`BAGS_DIR` を設定します。各ディレクトリはロボット PC 上に作成済みの絶対パスを指定します。前二者はそれぞれ対象の `compose.yaml` と `.env` を含むディレクトリです。Compose が相対 bind mount をホスト側で正しく解決できるよう、管理コンテナには同じ絶対パスで読み取り専用にマウントし、`--project-directory` を指定します。対象プロジェクトの `.env` を Compose が読みます。
+`.env` の `SERVICE_MANAGER_PORT`、`DRIVERS_DIR`、`LIGHTNAV_DIR`、`BAGS_DIR` を設定します（`WAYPOINTS_DIR` は任意で、次の「waypoint の YAML の一覧と取得」）。各ディレクトリはロボット PC 上に作成済みの絶対パスを指定します。前二者はそれぞれ対象の `compose.yaml` と `.env` を含むディレクトリです。Compose が相対 bind mount をホスト側で正しく解決できるよう、管理コンテナには同じ絶対パスで読み取り専用にマウントし、`--project-directory` を指定します。対象プロジェクトの `.env` を Compose が読みます。
 
 サービス管理は Docker ソケットを扱うため、**root と同等の権限**を持ちます。管理 API はループバックだけで待ち受け、nginx の `/api/services` は Host と Origin の許可リストで制限します。GET で Origin が無い場合は Referer の origin を検査し、どちらも無ければ拒否します。cross-site の要求も拒否します。許可リストに登録するのは信頼できる接続先だけにしてください。書き込みスイッチは既定で無効で、各操作に確認画面が出ます。画面の停止は非常停止ではありません。
+
+#### waypoint の YAML の一覧と取得（読み取り専用、Issue #39）
+
+service-manager は、ロボット PC の lightnav の `data/waypoints/`（`gamepad_waypoints` や `record_waypoints` の出力）を読むだけの API を持ちます。書き込み・削除はありません（GET 以外は 405）。nginx の `/api/services/` の下にあるので、nginx の設定は変わりません。
+
+| 要求 | 応答 |
+|---|---|
+| `GET /api/services/waypoints` | `{"files": [{"name", "size_bytes", "modified_at"}]}`。名前の新しい順（`gamepad_<日付>_<時刻>.yaml` は日時順）、最大 200 件 |
+| `GET /api/services/waypoints/<name>` | `{"name", "size_bytes", "text"}`。`text` はファイルの中身そのまま（UTF-8） |
+
+- 場所は `.env` の `WAYPOINTS_DIR` です。空なら `LIGHTNAV_DIR/data/waypoints`（lightnav の compose が `./data:/data` で作る場所）です。
+- **既定の場所（`WAYPOINTS_DIR` が空）では、準備は要りません。** `LIGHTNAV_DIR` は丸ごと読み取り専用でマウントされているので、この場所はもともと service-manager から見えています。無くても service-manager は起動し（走行・nav・自己位置の起動と停止も使えます）、一覧の API が 409（ディレクトリが無い）を返します。あとで lightnav が作れば、再起動せずに見えます。
+- **`WAYPOINTS_DIR` を指定したときだけ**、compose はその場所を同じパスで読み取り専用にマウントします（compose はマウントを条件で外せないので、空のときは `LIGHTNAV_DIR` を使われない場所に読み取り専用で重ねるだけです）。このマウントは `create_host_path: false` なので、**指定した場所が無いと service-manager の起動が止まります。起動の前に `mkdir -p <WAYPOINTS_DIR>` を、lightnav を動かすユーザーで実行してください。** root 所有で作らせないための設定です（lightnav は一般ユーザーで動くため、root 所有だと `gamepad_waypoints` が書けなくなります）。また、このマウントは起動したときのディレクトリを掴み続けるので、指定した場所を移したり作り直したりしたときは、service-manager を再起動するまで古いほうの中身が見えます。
+- ブラウザが送るのは名前だけで、パスは送りません。名前は `[A-Za-z0-9_][A-Za-z0-9_.-]{0,95}` に `.yaml` か `.yml` が付いた形だけを受け、`..`・`/`・`\`・`%`・先頭の `.`・絶対パスは 400（パスの区切りが 2 つ以上あるものは 404）です。
+- ファイルは `O_NOFOLLOW` で開くので、シンボリックリンクは（ディレクトリの中を指すものも）追いません。ディレクトリ・名前つきパイプ・通常のファイルでないもの、1 MiB を超えるもの、UTF-8 でないものは 409 で断ります。一覧はシンボリックリンクと通常のファイルでないものを出しません。
+- ディレクトリが無いときは、作らずに 409 を返します。
 
 #### localization のモードと設定
 

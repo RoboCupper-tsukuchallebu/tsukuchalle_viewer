@@ -1,4 +1,4 @@
-import { BufferGeometry, Float32BufferAttribute, Group, Line, LineBasicMaterial, Mesh, MeshBasicMaterial, SphereGeometry } from "three";
+import { ArrowHelper, BufferGeometry, Float32BufferAttribute, Group, Line, LineBasicMaterial, Mesh, MeshBasicMaterial, SphereGeometry, Sprite, Vector3 } from "three";
 import { staleThresholdMs, topicNames } from "../../config.ts";
 import { requestConfirmation } from "../../control/confirmDialog.ts";
 import { actionRoot, createGoal, MissionClient, record, type Waypoint } from "../../control/missionClient.ts";
@@ -7,10 +7,29 @@ import type { MountPanel, PanelContext } from "../../layout/panelContext.ts";
 import { waypointStore } from "../../store/waypointStore.ts";
 import { createGamepadImportControl } from "./gamepadImportControl.ts";
 import { describeChangesFromSent } from "./sentChanges.ts";
+import {
+  arrivalAction, arrivalActionLabels, behaviorKey, behaviorOf, describeBehaviorLines, describeFinalPassNotice, findGoalProblem, findUnsupportedFeature, findWaypointProblem,
+  maximumWaitSeconds, selectableArrivalActions,
+} from "../../control/waypointArrival.ts";
+import { createNumberSprite, disposeNumberSprite } from "../3d/numberSprite.ts";
 import { addOverlay, getRobotPoseInMap, onGroundClick, onGroundClickRejected, registerDragHandles } from "../3d/viewApi.ts";
+import { createWaypointFileControl } from "./waypointFileControl.ts";
+import { createWaypointImportControl } from "./waypointImportControl.ts";
 
 const markerRadius = 0.2;
 const markerColor = 0xffaa00;
+/** 点の番号の色。ゲームパッドの点の番号（黄緑）と見分けられるよう、この一覧の点と同じ橙にする。 */
+export const waypointNumberColor = markerColor;
+/** 番号を印の上に浮かせる高さ（m）。 */
+const numberLiftMeters = 0.3;
+/** 向き合わせの矢印（Issue #108）。点から向きの方へ、この長さ（m）。 */
+/** `/lightnav/pose` の矢印（橙 0xff8800）や点（橙）と見分けられる白。 */
+const headingArrowColor = 0xffffff;
+const headingArrowLengthMeters = 0.9;
+const headingArrowHeadLengthMeters = 0.3;
+const headingArrowHeadWidthMeters = 0.18;
+const degreesPerRadian = 180 / Math.PI;
+const headingDegreesDecimalPlaces = 1;
 let missionResult = "";
 let latestGoalId: Uint8Array | undefined;
 const resultListeners = new Set<(message: string) => void>();
@@ -20,7 +39,7 @@ const sentListeners = new Set<() => void>();
 const unsentChangeNotice = "送信済みの mission には反映されていません。変えた waypoint は「mission に送信」で送り直したときに反映されます。";
 
 function snapshotOf(points: readonly Waypoint[]): string {
-  return JSON.stringify(points.map((point) => [point.x, point.y, point.arrival_radius_m]));
+  return JSON.stringify(points.map((point) => [point.x, point.y, point.arrival_radius_m, behaviorKey(point)]));
 }
 
 function hasUnsentChange(): boolean {
@@ -39,7 +58,11 @@ function isLatestGoal(goalId: Uint8Array): boolean {
 function clearOverlay(overlay: Group): void {
   for (const child of [...overlay.children]) {
     overlay.remove(child);
-    if (child instanceof Mesh || child instanceof Line) {
+    if (child instanceof Sprite) {
+      disposeNumberSprite(child as Sprite);
+    } else if (child instanceof ArrowHelper) {
+      child.dispose();
+    } else if (child instanceof Mesh || child instanceof Line) {
       const object = child as Mesh<BufferGeometry, MeshBasicMaterial> | Line<BufferGeometry, LineBasicMaterial>;
       object.geometry.dispose();
       object.material.dispose();
@@ -75,8 +98,86 @@ function makeCoordinateLabel(name: "x" | "y", point: Waypoint, index: number): H
   return label;
 }
 
+function makeLabeledControl(labelText: string, control: HTMLElement): HTMLLabelElement {
+  const label = document.createElement("label");
+  label.append(`${labelText} `, control);
+  return label;
+}
+
+/** 点ごとの到着時の行動（Issue #108）。MANUAL と profile は lightnav がまだ拒否するので選べず、YAML から読んだ点の表示にだけ出す。 */
+function makeBehaviorControls(point: Waypoint, index: number): HTMLDivElement {
+  const behavior = behaviorOf(point);
+  const container = document.createElement("div");
+
+  const actionSelect = document.createElement("select");
+  actionSelect.dataset["role"] = "arrival-action";
+  const actions = selectableArrivalActions.includes(behavior.arrival_action) ? selectableArrivalActions : [...selectableArrivalActions, behavior.arrival_action];
+  actionSelect.append(...actions.map((action) => {
+    const option = document.createElement("option");
+    option.value = String(action);
+    option.textContent = arrivalActionLabels[action] ?? `行動 ${String(action)}`;
+    return option;
+  }));
+  actionSelect.value = String(behavior.arrival_action);
+  actionSelect.addEventListener("change", () => {
+    const action = Number(actionSelect.value);
+    // 待つ秒数は「待つ」のときだけ使われる。別の行動に変えたら 0 に戻し、入力欄に見えない秒数や YAML の wait_s を残さない。
+    waypointStore.setBehavior(index, action === arrivalAction.wait ? { arrival_action: action } : { arrival_action: action, wait_s: 0 });
+  });
+
+  const waitInput = document.createElement("input");
+  waitInput.type = "number";
+  waitInput.min = "0";
+  waitInput.max = String(maximumWaitSeconds);
+  waitInput.step = "0.5";
+  waitInput.dataset["role"] = "wait-seconds";
+  waitInput.value = String(behavior.wait_s);
+  waitInput.disabled = behavior.arrival_action !== arrivalAction.wait;
+  waitInput.addEventListener("change", () => {
+    const seconds = waitInput.valueAsNumber;
+    if (!Number.isFinite(seconds) || seconds < 0 || seconds > maximumWaitSeconds) {
+      waitInput.value = String(behavior.wait_s);
+      return;
+    }
+    waypointStore.setBehavior(index, { wait_s: seconds });
+  });
+
+  const alignInput = document.createElement("input");
+  alignInput.type = "checkbox";
+  alignInput.dataset["role"] = "align-heading";
+  alignInput.checked = behavior.align_heading;
+  alignInput.addEventListener("change", () => { waypointStore.setBehavior(index, { align_heading: alignInput.checked, heading_rad: behavior.heading_rad }); });
+
+  const headingInput = document.createElement("input");
+  headingInput.type = "number";
+  headingInput.step = "1";
+  headingInput.dataset["role"] = "heading-degrees";
+  headingInput.value = (behavior.heading_rad * degreesPerRadian).toFixed(headingDegreesDecimalPlaces);
+  headingInput.disabled = !behavior.align_heading;
+  headingInput.addEventListener("change", () => {
+    if (!Number.isFinite(headingInput.valueAsNumber)) {
+      headingInput.value = (behavior.heading_rad * degreesPerRadian).toFixed(headingDegreesDecimalPlaces);
+      return;
+    }
+    waypointStore.setBehavior(index, { heading_rad: headingInput.valueAsNumber / degreesPerRadian });
+  });
+
+  const problem = document.createElement("span");
+  problem.dataset["role"] = "waypoint-problem";
+  const problemText = findWaypointProblem(point) ?? findUnsupportedFeature(point);
+  problem.textContent = problemText === undefined ? "" : `この点は今のままでは送れません: ${problemText}`;
+  container.append(
+    makeLabeledControl("到着時", actionSelect), " ", makeLabeledControl("待つ秒", waitInput), " ",
+    makeLabeledControl("向きを合わせる", alignInput), " ", makeLabeledControl("向き °", headingInput), " ", problem,
+  );
+  return container;
+}
+
 function makeRow(point: Waypoint, index: number): HTMLLIElement {
   const row = document.createElement("li");
+  const number = document.createElement("strong");
+  number.dataset["role"] = "waypoint-number";
+  number.textContent = String(index + 1);
   const radiusLabel = document.createElement("label");
   radiusLabel.textContent = "到達半径 m ";
   const radius = document.createElement("input");
@@ -92,9 +193,9 @@ function makeRow(point: Waypoint, index: number): HTMLLIElement {
     waypointStore.radius(index, radius.valueAsNumber);
   });
   radiusLabel.append(radius);
-  row.append(makeCoordinateLabel("x", point, index), makeCoordinateLabel("y", point, index), radiusLabel, makeButton("↑", () => { waypointStore.move(index, -1); }),
+  row.append(number, " ", makeCoordinateLabel("x", point, index), makeCoordinateLabel("y", point, index), radiusLabel, makeButton("↑", () => { waypointStore.move(index, -1); }),
     makeButton("↓", () => { waypointStore.move(index, 1); }),
-    makeButton("削除", () => { waypointStore.remove(index); }));
+    makeButton("削除", () => { waypointStore.remove(index); }), makeBehaviorControls(point, index));
   return row;
 }
 
@@ -107,10 +208,19 @@ function renderOverlay(overlay: Group, points: readonly Waypoint[]): number {
   clearOverlay(overlay);
   const pose = getRobotPoseInMap();
   const height = pose.isAvailable ? pose.z : 0;
-  for (const point of points) {
+  for (const [index, point] of points.entries()) {
     const marker = new Mesh(new SphereGeometry(markerRadius), new MeshBasicMaterial({ color: markerColor }));
     marker.position.set(point.x, point.y, height);
-    overlay.add(marker);
+    const number = createNumberSprite(index + 1, waypointNumberColor);
+    number.position.set(point.x, point.y, height + numberLiftMeters);
+    overlay.add(marker, number);
+    const behavior = behaviorOf(point);
+    if (behavior.align_heading && Number.isFinite(behavior.heading_rad)) {
+      const direction = new Vector3(Math.cos(behavior.heading_rad), Math.sin(behavior.heading_rad), 0);
+      const arrow = new ArrowHelper(direction, new Vector3(point.x, point.y, height), headingArrowLengthMeters, headingArrowColor, headingArrowHeadLengthMeters, headingArrowHeadWidthMeters);
+      arrow.name = `heading-${String(index + 1)}`;
+      overlay.add(arrow);
+    }
   }
   if (points.length < 2) return height;
   const geometry = new BufferGeometry();
@@ -138,6 +248,8 @@ function confirmation(goal: ReturnType<typeof createGoal>, current: readonly Way
     `最初: ${first.x.toFixed(2)}, ${first.y.toFixed(2)} / 最後: ${last.x.toFixed(2)}, ${last.y.toFixed(2)}`,
     `自己位置: ${localization === 1 ? "TRACKING" : "TRACKING 以外または不明"}`,
     `最初までの距離: ${pose.isAvailable ? `${Math.hypot(first.x - pose.x, first.y - pose.y).toFixed(2)} m` : `不明（${pose.reason}）`}`,
+    ...describeBehaviorLines(points),
+    ...[describeFinalPassNotice(points)].filter((notice) => notice !== undefined),
     ...describeChangesFromSent(sentPoints, current),
   ], warnings, confirmLabel: "送信" });
 }
@@ -147,6 +259,12 @@ async function sendMission(client: MissionClient, context: PanelContext): Promis
   if (!canSend()) return;
   let goal: ReturnType<typeof createGoal>;
   const createdFrom = waypointStore.get();
+  // lightnav が拒否する goal は、確認の画面も出さず、送らずに理由を出す（createGoal も同じ検査で断る）。
+  const problem = findGoalProblem(createdFrom);
+  if (problem !== undefined) {
+    setMissionResult(`送っていません: ${problem}`);
+    return;
+  }
   try {
     goal = createGoal(createdFrom);
   } catch (error) {
@@ -178,13 +296,17 @@ export const mountPanel: MountPanel = (container, context) => {
   const hint = document.createElement("p");
   hint.textContent = "3D の地面をクリックして配置します（map 座標）。橙色の点をドラッグすると動かせます。x・y は一覧の数値でも直せます。";
   const gamepadImport = createGamepadImportControl(context);
+  const fileControl = createWaypointFileControl();
+  const importControl = createWaypointImportControl();
   const list = document.createElement("ol");
+  list.classList.add("waypoint-list");
   const unsentNotice = document.createElement("p");
   unsentNotice.dataset["role"] = "unsent-notice";
   const client = new MissionClient(context.connections.writing);
   const send = makeButton("mission に送信", () => { void sendMission(client, context); });
   const result = document.createElement("p");
   result.setAttribute("role", "status");
+  result.dataset["role"] = "mission-result";
   result.textContent = missionResult;
   const resultListener = (message: string) => { result.textContent = message; };
   resultListeners.add(resultListener);
@@ -194,7 +316,7 @@ export const mountPanel: MountPanel = (container, context) => {
   const previousStatus = context.topicStore.get(`${actionRoot}/status`);
   if (previousFeedback) feedback.textContent = missionFeedbackText(previousFeedback.value);
   if (previousStatus) status.textContent = missionStatusText(previousStatus.value);
-  container.append(heading, hint, gamepadImport.element, list, unsentNotice, send, result, feedback, status);
+  container.append(heading, hint, gamepadImport.element, fileControl.element, importControl.element, list, unsentNotice, send, result, feedback, status);
   const overlay = new Group();
   const releaseOverlay = addOverlay(overlay);
   const renderNotice = () => {
@@ -231,6 +353,8 @@ export const mountPanel: MountPanel = (container, context) => {
   return () => {
     releases.forEach((release) => { release(); });
     gamepadImport.dispose();
+    fileControl.dispose();
+    importControl.dispose();
     clearOverlay(overlay);
     releaseOverlay();
     resultListeners.delete(resultListener);
