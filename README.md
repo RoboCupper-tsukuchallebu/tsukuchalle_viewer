@@ -167,7 +167,30 @@ waypoints:
 
 - 最上位の欄の名前は **`waypoints`** です（Issue #39 の本文は `points` と書いていますが、lightnav が読み書きするのは `waypoints` で、コードに合わせています）。
 - 数は必ず小数点つきの固定の桁（小数 6 桁）で書きます。`1e-7` のような小数点の無い指数表記は、PyYAML が文字列として読み、lightnav に断られるためです。
-- YAML の読み込み（ブラウザのファイル、ロボットの `data/waypoints/`）は、YAML を読む依存が無いため、このブランチではまだ入っていません（新しい依存は承認が要るため）。ロボット側の一覧・取得の API だけは入っています（次の節）。
+- 到着時の行動の欄（次の節）は、既定の動き（通過・待たない・向きなし）の点には書かず、既定以外のときだけ lightnav の `waypoint_to_dict` と同じ書き方で足します（`arrival_action: wait`、`wait_s`、`align_heading: true` と `heading_rad`、`profile`）。
+- 保存しようとした一覧に、lightnav が読み込みで止める点（待つ秒数が範囲外、通過と向き合わせの組み合わせなど）があると、保存せず、何番目かと理由を出します。
+
+#### YAML の読み込み（Waypoints パネル）
+
+「YAML ファイルから読み込む」（ブラウザのファイル）と、「ロボットの waypoint」の「一覧を読み込む」→ 選んで「選んだファイルを取り込む」（ロボット PC の `data/waypoints/`。service-manager の読み取り専用 API、次の節）は、同じ検査を通して**一覧を置き換えます**（追記ではありません）。
+
+- 検査は lightnav の `parse_waypoints_document` と同じです。`frame_id` は `map` だけ（無ければ `map`）、`waypoints` は 1 点以上の配列、`x`・`y`・`arrival_radius_m`（0 以上）は有限の数、到着時の行動の欄は契約どおり。合わなければ取り込まず、画面に理由を出します（何番目の欄かを含む）。
+- 知らない欄（`yaw`・`stamp`・`position_std_m`・`recorded_with` など）は読み飛ばします。将来 lightnav が欄を増やしても、読み込みは壊れません。
+- 一覧に点があるときは、置き換える前に確認の画面を出します。確認している間に一覧が変わったときは、取り込みません。
+- 取り込みは一覧を置き換えるだけで、mission には送りません。送るには、これまでどおり「mission に送信」の確認を通します。
+- 読み込みには npm の `yaml`（eemeli/yaml、ISC、2.9.1 に固定）を使います。サイズは 1 MiB まで。
+- `points:` という欄は読みません（lightnav が読むのは `waypoints:` です）。
+
+#### 点ごとの到着時の行動（lightnav の Issue #108）
+
+一覧の各点に、「到着時」（通過・止まる・待つ・一時停止）、「待つ秒」（0〜600。「待つ」のときだけ入力できます）、「向きを合わせる」と「向き °」（度で入力し、rad で送ります。3D に向きの矢印を出します）を設定できます。何も設定しない点は、これまでどおりの動き（中間点は通過、最後の点は止まる）です。
+
+- 意味は lightnav の `Waypoint.msg` と `lightnav_mission` の README に合わせています。通過 = 止まらず次の区間へ、止まる = 止まってすぐ次へ、待つ = 止まって `wait_s` 秒待つ、一時停止 = 止まって PAUSED（既存の「再開」で次へ）。**最後の点の「通過」は、lightnav では「止まる」として動きます**（送信の確認画面にも出します）。
+- 送る前に、lightnav の `find_waypoint_problem` と `find_unsupported_feature` と同じ検査をします。不正な点（待つ秒数が範囲外、通過と向き合わせの組み合わせなど）があると、確認の画面も出さず、送らずに理由（何番目か）を出します。
+- **向き合わせ（`align_heading`）は、今の lightnav が送信時に拒否します**（controller にその場で向きを合わせるモードが無いため）。画面で設定でき、YAML の保存・読み込みでも保ちますが、送るときは「未対応」と出して送りません。lightnav が対応したら、`src/control/waypointArrival.ts` の `findUnsupportedFeature` から外します。
+- MANUAL（手動区間）と `profile` も lightnav がまだ拒否するので、選択肢には出していません。YAML から読んだ点にあれば、一覧に表示して、送れない旨を出します。
+- goal は `lightnav_msgs/Waypoint` の全欄（`profile`・`arrival_action`・`wait_s`・`align_heading`・`heading_rad` を含む）で組みます。bridge が広告した Waypoint の型に、これらの欄が無い（古い lightnav）と、欄が黙って落ちて「通過」で走るのを避けるため、送らずに断ります（lightnav を更新してください）。型との一致は `test/fixtures/missionCdr.json`（lightnav の PR #131 のあとの型で rclpy が作ったバイト列）と `test/fixtures/bridgeMissionSchemas.ts` で固定しています。
+- mission の feedback の `state` は、`WAITING`（到着した点で待機中）と `PAUSED`（一時停止中）に説明を添えて表示します。`ALIGNING` は、向き合わせが入ったときのために備えた表示です（今の lightnav の feedback には出ません）。
 
 書き込みスイッチを有効にし、「mission に送信」から内容と注意を確認して送信します。スイッチは再読み込みすると無効に戻ります。確認画面では Enter で送信されません。
 
@@ -184,7 +207,7 @@ waypoints:
 - 確認の画面を待っている間に、点が変わった・サービスが止まったときは、確認した内容と違うので取り込みません（理由を出します）。
 - 取り込みは一覧を置き換えるだけで、送信しません。取り込んだ後は、今までと同じく、ドラッグ・x・y・到達半径の修正・削除ができ、送信は「mission に送信」を人が押したときだけです（書き込みのスイッチと確認画面は今までどおり）。
 - 地図作り（mapping）中に登録した点は最適化前の座標なので、ずれることがあります（lightnav の `refine_waypoints` を通すと直ります）。ボタンの近くに、この注意を 1 行出します。
-- YAML の読み込みと `refine_waypoints` の実行はしません。Path の読み方は 3D の表示と同じ `extractPathPoints`（`src/panels/3d/pathLayer.ts`）を使い、取り込み側は `src/panels/waypoints/gamepadImport.ts` です。
+- `refine_waypoints` の実行はしません。Path の読み方は 3D の表示と同じ `extractPathPoints`（`src/panels/3d/pathLayer.ts`）を使い、取り込み側は `src/panels/waypoints/gamepadImport.ts` です。
 
 3D 側の実装は `src/panels/3d/handleDrag.ts` で、`viewApi.ts` の `registerDragHandles({ handles, onPreview, onCommit, onCancel })` に点を持つパネルが登録します（Waypoints パネルが使っています）。
 
@@ -224,7 +247,7 @@ lightnav_sim と書き込み用 bridge を起動し、点群を購読したま�
 - サービスが止まった（unadvertise・切断）と、3D の点を消します。再び advertise され、再送の 1 通が届くと戻ります。
 - 表示フレームへは、走行経路と同じく Path の frame（map）からの TF で動かします。TF が無いときは隠し、状態の行に理由を出します。
 - OFF にすると 3D の点を消し、この表示のための参照を手放します。取得元は参照カウントで共有されるので、Waypoints パネルが開いている間（3D と同じタブに常にあります）は、実際の購読は続きます。そのため ON に戻すと、再送を待たず、取得元が持つ値がすぐ出ます。
-- Waypoints パネルへの取り込みは、次の「ゲームパッドの点の取り込み（Waypoints パネル）」を参照してください。YAML の読み込みはしません。
+- Waypoints パネルへの取り込みは、次の「ゲームパッドの点の取り込み（Waypoints パネル）」を参照してください。YAML の読み込みは、前の節の「YAML の読み込み」です。
 
 その場で回り続けるときの見方の例: 追従が `BLOCKED`・層が `LAYER_AVOID` で、`/cmd_vel_raw` が「その場旋回」、回避の候補がすべて赤なら、controller が実行可能な弧を見つけられていません。却下の理由と、障害物の行（stop・slow の占有、古い入力）、赤いセルの位置を見比べます。
 
