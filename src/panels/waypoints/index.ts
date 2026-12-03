@@ -23,6 +23,8 @@ export const waypointNumberColor = markerColor;
 /** 番号を印の上に浮かせる高さ（m）。 */
 const numberLiftMeters = 0.3;
 /** 向き合わせの矢印（Issue #108）。点から向きの方へ、この長さ（m）。 */
+/** `/lightnav/pose` の矢印（橙 0xff8800）や点（橙）と見分けられる白。 */
+const headingArrowColor = 0xffffff;
 const headingArrowLengthMeters = 0.9;
 const headingArrowHeadLengthMeters = 0.3;
 const headingArrowHeadWidthMeters = 0.18;
@@ -117,7 +119,11 @@ function makeBehaviorControls(point: Waypoint, index: number): HTMLDivElement {
     return option;
   }));
   actionSelect.value = String(behavior.arrival_action);
-  actionSelect.addEventListener("change", () => { waypointStore.setBehavior(index, { arrival_action: Number(actionSelect.value) }); });
+  actionSelect.addEventListener("change", () => {
+    const action = Number(actionSelect.value);
+    // 待つ秒数は「待つ」のときだけ使われる。別の行動に変えたら 0 に戻し、入力欄に見えない秒数や YAML の wait_s を残さない。
+    waypointStore.setBehavior(index, action === arrivalAction.wait ? { arrival_action: action } : { arrival_action: action, wait_s: 0 });
+  });
 
   const waitInput = document.createElement("input");
   waitInput.type = "number";
@@ -211,7 +217,7 @@ function renderOverlay(overlay: Group, points: readonly Waypoint[]): number {
     const behavior = behaviorOf(point);
     if (behavior.align_heading && Number.isFinite(behavior.heading_rad)) {
       const direction = new Vector3(Math.cos(behavior.heading_rad), Math.sin(behavior.heading_rad), 0);
-      const arrow = new ArrowHelper(direction, new Vector3(point.x, point.y, height), headingArrowLengthMeters, markerColor, headingArrowHeadLengthMeters, headingArrowHeadWidthMeters);
+      const arrow = new ArrowHelper(direction, new Vector3(point.x, point.y, height), headingArrowLengthMeters, headingArrowColor, headingArrowHeadLengthMeters, headingArrowHeadWidthMeters);
       arrow.name = `heading-${String(index + 1)}`;
       overlay.add(arrow);
     }

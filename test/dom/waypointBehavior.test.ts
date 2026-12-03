@@ -3,11 +3,13 @@ import { Group, Object3D, Vector3 } from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createViewerConnections } from "../../src/connection/connections.ts";
 import { actionRoot } from "../../src/control/missionClient.ts";
+import { describeBehavior } from "../../src/control/waypointArrival.ts";
 import { WriteGate } from "../../src/control/writeGate.ts";
 import { createCdrDecoder } from "../../src/decoding/channelDecoder.ts";
 import type { PanelContext } from "../../src/layout/panelContext.ts";
 import { attachOverlays } from "../../src/panels/3d/viewApi.ts";
 import { mountPanel } from "../../src/panels/waypoints/index.ts";
+import { formatWaypointsYaml } from "../../src/panels/waypoints/waypointYaml.ts";
 import { bindClientToTopicStore } from "../../src/store/channelBinding.ts";
 import { DiagnosticsStore } from "../../src/store/diagnosticsStore.ts";
 import { TopicStore } from "../../src/store/topicStore.ts";
@@ -106,6 +108,20 @@ describe("一覧の各点の、到着時の行動", () => {
 
     choose(0, "3");
     expect(control<HTMLInputElement>(0, "wait-seconds").disabled).toBe(true);
+  });
+
+  it("「待つ」から別の行動に変えると、待つ秒数は 0 に戻る（YAML にも確認の画面にも残らない）", () => {
+    dispose = mountPanel(container, createContext());
+    waypointStore.add(1, 2);
+    choose(0, "2");
+    typeInto(control<HTMLInputElement>(0, "wait-seconds"), "5");
+
+    choose(0, "1");
+
+    expect(waypointStore.get()[0]).toMatchObject({ arrival_action: 1, wait_s: 0 });
+    expect(control<HTMLInputElement>(0, "wait-seconds").value).toBe("0");
+    expect(formatWaypointsYaml(waypointStore.get())).not.toContain("wait_s");
+    expect(describeBehavior(waypointStore.get()[0] ?? { x: 0, y: 0, arrival_radius_m: 0 })).toBe("止まる");
   });
 
   it("待つ秒数は 0〜600。範囲外・数でない入力は受け付けず、元の値に戻す", () => {

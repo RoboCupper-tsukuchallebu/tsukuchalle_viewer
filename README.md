@@ -190,6 +190,9 @@ waypoints:
 - **向き合わせ（`align_heading`）は、今の lightnav が送信時に拒否します**（controller にその場で向きを合わせるモードが無いため）。画面で設定でき、YAML の保存・読み込みでも保ちますが、送るときは「未対応」と出して送りません。lightnav が対応したら、`src/control/waypointArrival.ts` の `findUnsupportedFeature` から外します。
 - MANUAL（手動区間）と `profile` も lightnav がまだ拒否するので、選択肢には出していません。YAML から読んだ点にあれば、一覧に表示して、送れない旨を出します。
 - goal は `lightnav_msgs/Waypoint` の全欄（`profile`・`arrival_action`・`wait_s`・`align_heading`・`heading_rad` を含む）で組みます。bridge が広告した Waypoint の型に、これらの欄が無い（古い lightnav）と、欄が黙って落ちて「通過」で走るのを避けるため、送らずに断ります（lightnav を更新してください）。型との一致は `test/fixtures/missionCdr.json`（lightnav の PR #131 のあとの型で rclpy が作ったバイト列）と `test/fixtures/bridgeMissionSchemas.ts` で固定しています。
+- **デプロイの順番**: 送信の照合を厳密にしたので、古い lightnav（Issue #108 の PR #131 より前）につなぐと、既定の点だけの goal も含めて送れません（理由は画面に出ます）。lightnav を先に（または同時に）更新してください。
+- 書き込み用 bridge の許可リスト（tsukuchalle_description の `config/foxglove_bridge_write.yaml`）は、サービスの名前（`send_goal`・`cancel_goal`・`get_result`・`pause`・`resume`）で許可していて、Waypoint の欄には依存しないので、変更は要りません。
+- YAML は YAML 1.2 として読みます（`yaml` の既定）。lightnav の PyYAML は YAML 1.1 なので、手で書いたファイルで `yes` / `no` や `1e-7` の扱いが違うことがあります（`align_heading: yes` は、ここでは文字列として断ります）。`yaml.safe_dump` が書いたファイルでは差は出ません。
 - mission の feedback の `state` は、`WAITING`（到着した点で待機中）と `PAUSED`（一時停止中）に説明を添えて表示します。`ALIGNING` は、向き合わせが入ったときのために備えた表示です（今の lightnav の feedback には出ません）。
 
 書き込みスイッチを有効にし、「mission に送信」から内容と注意を確認して送信します。スイッチは再読み込みすると無効に戻ります。確認画面では Enter で送信されません。
