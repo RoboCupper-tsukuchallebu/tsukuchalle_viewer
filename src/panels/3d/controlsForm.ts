@@ -35,12 +35,15 @@ export function createControlsForm() {
   label("velodyne を表示 ", velodyne);
   const navigationDebug = document.createElement("input");
   navigationDebug.type = "checkbox";
+  navigationDebug.checked = true;
   label("走行デバッグを表示 ", navigationDebug);
   const obstacle = document.createElement("input");
   obstacle.type = "checkbox";
+  obstacle.checked = true;
   label("障害物を表示 ", obstacle);
   const unknownCells = document.createElement("input");
   unknownCells.type = "checkbox";
+  unknownCells.checked = true;
   label("不明セルを表示 ", unknownCells);
   const zoneDefinitions: [string, number][] = [
     ["stop 前方 (m) ", 1.0],

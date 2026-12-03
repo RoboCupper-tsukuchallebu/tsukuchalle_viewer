@@ -40,6 +40,7 @@ it("表示時だけ購読し、最新の grid を 5 Hz に間引く", () => {
   const subscribe = vi.spyOn(client, "subscribeToTopic").mockReturnValue(releaseTopic);
   const store = new TopicStore();
   const form = createControlsForm();
+  form.obstacle.checked = false;
   const layer = createObstacleLayer(new Scene());
   const update = vi.spyOn(layer, "update");
   const release = createObstacleController({ connections: { viewing: client }, topicStore: store } as PanelContext, form, layer, () => {}, () => {});
@@ -54,6 +55,23 @@ it("表示時だけ購読し、最新の grid を 5 Hz に間引く", () => {
   store.put(topicNames.localGrid, grid, 0n); vi.advanceTimersByTime(200);
   expect(update).toHaveBeenCalledTimes(2);
   release(); vi.useRealTimers();
+});
+
+it("既定のスイッチが ON なら、作った時点で購読を始め、不明セルを表示する指定で grid を描く", () => {
+  const client = new FoxgloveClient({ url: "" });
+  const subscribe = vi.spyOn(client, "subscribeToTopic").mockReturnValue(() => {});
+  const store = new TopicStore();
+  const form = createControlsForm();
+  const layer = createObstacleLayer(new Scene());
+  const update = vi.spyOn(layer, "update");
+  const release = createObstacleController({ connections: { viewing: client }, topicStore: store } as PanelContext, form, layer, () => {}, () => {});
+  expect(form.obstacle.checked).toBe(true);
+  expect(form.unknownCells.checked).toBe(true);
+  expect(subscribe.mock.calls.map(([topic]) => topic)).toEqual([topicNames.localGrid, topicNames.obstacleStatus]);
+  expect(form.obstacleStatus.hidden).toBe(false);
+  store.put(topicNames.localGrid, grid, 0n);
+  expect(update).toHaveBeenCalledWith(grid, true);
+  release();
 });
 
 it("非対称グリッドの行と列を保持し、各フレームから表示フレームに変換する", async () => {
