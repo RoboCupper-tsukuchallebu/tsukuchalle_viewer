@@ -222,7 +222,7 @@ it("ゲームパッドの waypoint の形式の警告は、有効な Path を表
   // 別のトピックでも再描画が走る。
   context.topicStore.put(topicNames.localizationOdometry, {}, 0n);
 
-  expect(container.querySelector("[role=status]")?.textContent).toContain("ゲームパッドの waypoint: 形式を読めません");
+  expect(container.querySelector(".panel-3d > [role=status]")?.textContent).toContain("ゲームパッドの waypoint: 形式を読めません");
   release();
   context.channelBinding.dispose();
 });
