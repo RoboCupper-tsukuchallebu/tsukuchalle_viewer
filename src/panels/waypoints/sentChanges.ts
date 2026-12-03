@@ -1,13 +1,16 @@
 import type { Waypoint } from "../../control/missionClient.ts";
+import { behaviorKey, describeBehavior } from "../../control/waypointArrival.ts";
 
 const maximumListedChanges = 8;
 
 function pointText(point: Waypoint): string {
-  return `(${point.x.toFixed(3)}, ${point.y.toFixed(3)}, 半径 ${point.arrival_radius_m.toFixed(2)})`;
+  const behavior = describeBehavior(point);
+  return `(${point.x.toFixed(3)}, ${point.y.toFixed(3)}, 半径 ${point.arrival_radius_m.toFixed(2)}${behavior === "" ? "" : `、${behavior}`})`;
 }
 
 function isSamePoint(first: Waypoint, second: Waypoint): boolean {
-  return first.x === second.x && first.y === second.y && first.arrival_radius_m === second.arrival_radius_m;
+  return first.x === second.x && first.y === second.y && first.arrival_radius_m === second.arrival_radius_m &&
+    behaviorKey(first) === behaviorKey(second);
 }
 
 /**

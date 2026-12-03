@@ -92,3 +92,32 @@ export function describeFinalPassNotice(points: readonly Waypoint[]): string | u
   if (!last || behaviorOf(last).arrival_action !== arrivalAction.pass) return undefined;
   return `最後の点（${String(points.length)} 番目）の「通過」は、lightnav では「止まる」として動きます。`;
 }
+
+const degreesPerRadian = 180 / Math.PI;
+
+/** 点の行動を 1 つの文字列にしたもの（同じ動きなら同じ文字列）。向き合わせなしのときの向きは使われないので 0 にそろえる。 */
+export function behaviorKey(point: Waypoint): string {
+  const behavior = behaviorOf(point);
+  return JSON.stringify({ ...behavior, heading_rad: behavior.align_heading ? behavior.heading_rad : 0 });
+}
+
+/** 画面に出す短い説明（例: 「待つ 5 秒、向き 90.0°」）。既定の動き（通過・待たない・向きなし）なら空。 */
+export function describeBehavior(point: Waypoint): string {
+  if (isDefaultBehavior(point)) return "";
+  const behavior = behaviorOf(point);
+  const parts: string[] = [];
+  if (behavior.arrival_action !== arrivalAction.pass) {
+    const label = arrivalActionLabels[behavior.arrival_action] ?? `行動 ${String(behavior.arrival_action)}`;
+    parts.push(behavior.arrival_action === arrivalAction.wait ? `${label} ${String(behavior.wait_s)} 秒` : label);
+  } else if (behavior.wait_s !== 0) {
+    parts.push(`待ち ${String(behavior.wait_s)} 秒`);
+  }
+  if (behavior.align_heading) parts.push(`向き ${(behavior.heading_rad * degreesPerRadian).toFixed(1)}°`);
+  if (behavior.profile !== "") parts.push(`profile ${behavior.profile}`);
+  return parts.join("、");
+}
+
+/** 確認の画面に出す、行動のある点の一覧（「2 番目: 一時停止（再開まで）」）。無ければ空。 */
+export function describeBehaviorLines(points: readonly Waypoint[]): string[] {
+  return points.flatMap((point, index) => isDefaultBehavior(point) ? [] : [`${String(index + 1)} 番目: ${describeBehavior(point)}`]);
+}
