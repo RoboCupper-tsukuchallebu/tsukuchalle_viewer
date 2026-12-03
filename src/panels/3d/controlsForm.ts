@@ -1,4 +1,7 @@
-import { pointCloudLimits, topicNames } from "../../config.ts";
+import { cloudTopicChoices, pointCloudLimits, topicNames } from "../../config.ts";
+
+/** 候補の一覧（datalist）の id をフォームごとに別にする。 */
+let topicListCount = 0;
 
 export function clampMaximumPoints(text: string, fallback: number, upperBound: number): number {
   const value = Number(text);
@@ -72,24 +75,40 @@ export function createControlsForm() {
   const obstacleStatus = document.createElement("span");
   obstacleStatus.hidden = true;
   const warning = document.createElement("span");
-  warning.textContent = "約 1.5 MB × 10 Hz。細い回線では遅れることがあります。";
+  warning.textContent = "元の velodyne は約 1.5 MB × 10 Hz。細い回線では遅れることがあります。";
+  warning.dataset.control = "velodyne-bandwidth-warning";
   warning.hidden = true;
   const navigationDebugText = document.createElement("div");
   navigationDebugText.className = "navigation-debug-text";
   navigationDebugText.hidden = true;
   root.append(warning, obstacleStatus, zoneSource, zoneWarning, navigationDebugText);
-  velodyne.addEventListener("change", () => {
-    warning.hidden = !velodyne.checked;
-  });
   const topicInput = (text: string, value: string) => {
     const input = document.createElement("input");
     input.value = value;
     label(text, input);
     return input;
   };
-  const mapInput = topicInput("保存地図 ", topicNames.savedMap);
+  /** 先頭を既定にし、ほかの候補も一覧から選べる欄（自由に入力もできる）。 */
+  const topicChoiceInput = (text: string, choices: readonly string[]) => {
+    const input = topicInput(text, choices[0] ?? "");
+    const list = document.createElement("datalist");
+    topicListCount += 1;
+    list.id = `view-3d-topic-choices-${topicListCount}`;
+    list.append(...choices.map((choice) => Object.assign(document.createElement("option"), { value: choice })));
+    root.append(list);
+    input.setAttribute("list", list.id);
+    return input;
+  };
+  const pointCloudInput = topicChoiceInput("点群 ", cloudTopicChoices.pointCloud);
+  const velodyneInput = topicChoiceInput("velodyne のトピック ", cloudTopicChoices.velodyne);
+  const updateWarning = () => {
+    warning.hidden = !(velodyne.checked && velodyneInput.value === topicNames.velodynePoints);
+  };
+  velodyne.addEventListener("change", updateWarning);
+  velodyneInput.addEventListener("change", updateWarning);
+  const mapInput = topicChoiceInput("保存地図 ", cloudTopicChoices.savedMap);
   const trajectoryInput = topicInput("軌跡 ", topicNames.savedTrajectory);
-  return { root, frame, limit, mapLimit, velodyne, navigationDebug, navigationDebugText, gamepadWaypoints, obstacle, unknownCells, zoneDimensions, obstacleStatus, zoneSource, zoneWarning, mapInput, trajectoryInput };
+  return { root, frame, limit, mapLimit, velodyne, navigationDebug, navigationDebugText, gamepadWaypoints, obstacle, unknownCells, zoneDimensions, obstacleStatus, zoneSource, zoneWarning, pointCloudInput, velodyneInput, mapInput, trajectoryInput };
 }
 
 export type ControlsForm = ReturnType<typeof createControlsForm>;

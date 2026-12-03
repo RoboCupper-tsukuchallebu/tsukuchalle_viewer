@@ -226,3 +226,70 @@ it("ゲームパッドの waypoint の形式の警告は、有効な Path を表
   release();
   context.channelBinding.dispose();
 });
+
+function findTopicInput(container: HTMLElement, labelPrefix: string): HTMLInputElement {
+  const input = [...container.querySelectorAll("label")].find((label) => label.textContent.startsWith(labelPrefix))?.querySelector("input");
+  if (!input) throw new Error(`${labelPrefix} の欄が無い`);
+  return input;
+}
+
+it("点群・保存地図は /viewer/* を購読し、velodyne は ON で /viewer/velodyne_points を購読する（Issue #37）", () => {
+  vi.stubGlobal("Worker", FakeWorker);
+  const context = makeContext();
+  const viewingSubscribe = vi.spyOn(context.connections.viewing, "subscribeToTopic");
+  const container = document.createElement("div");
+  const release = mountPanel(container, context);
+  const subscribedAtMount = viewingSubscribe.mock.calls.map(([topic]) => topic);
+
+  expect(subscribedAtMount).toContain(topicNames.viewerAlignedScan);
+  expect(subscribedAtMount).toContain(topicNames.viewerSavedMap);
+  for (const original of [topicNames.alignedScan, topicNames.savedMap, topicNames.velodynePoints, topicNames.viewerVelodynePoints]) {
+    expect(subscribedAtMount).not.toContain(original);
+  }
+
+  const velodyne = findSwitch(container, "velodyne を表示");
+  velodyne.checked = true;
+  velodyne.dispatchEvent(new Event("change"));
+  expect(viewingSubscribe.mock.calls.at(-1)?.[0]).toBe(topicNames.viewerVelodynePoints);
+  release();
+  context.channelBinding.dispose();
+});
+
+it("欄で元のトピックを選ぶと、間引いたトピックの購読を外して元のトピックを購読する（Issue #37）", () => {
+  vi.stubGlobal("Worker", FakeWorker);
+  const context = makeContext();
+  const released: string[] = [];
+  const viewingSubscribe = vi.spyOn(context.connections.viewing, "subscribeToTopic").mockImplementation((topic) => () => {
+    released.push(topic);
+  });
+  const container = document.createElement("div");
+  const release = mountPanel(container, context);
+  const velodyne = findSwitch(container, "velodyne を表示");
+  velodyne.checked = true;
+  velodyne.dispatchEvent(new Event("change"));
+
+  const changes = [
+    { label: "点群 ", viewer: topicNames.viewerAlignedScan, original: topicNames.alignedScan },
+    { label: "velodyne のトピック ", viewer: topicNames.viewerVelodynePoints, original: topicNames.velodynePoints },
+    { label: "保存地図 ", viewer: topicNames.viewerSavedMap, original: topicNames.savedMap },
+  ];
+  for (const { label, viewer, original } of changes) {
+    const input = findTopicInput(container, label);
+    expect(input.value).toBe(viewer);
+    input.value = original;
+    input.dispatchEvent(new Event("change"));
+    expect(released.at(-1)).toBe(viewer);
+    expect(viewingSubscribe.mock.calls.at(-1)?.[0]).toBe(original);
+  }
+
+  // velodyne が OFF のときにトピックを変えても購読しない。
+  velodyne.checked = false;
+  velodyne.dispatchEvent(new Event("change"));
+  const subscribedCount = viewingSubscribe.mock.calls.length;
+  const velodyneInput = findTopicInput(container, "velodyne のトピック ");
+  velodyneInput.value = topicNames.viewerVelodynePoints;
+  velodyneInput.dispatchEvent(new Event("change"));
+  expect(viewingSubscribe).toHaveBeenCalledTimes(subscribedCount);
+  release();
+  context.channelBinding.dispose();
+});
