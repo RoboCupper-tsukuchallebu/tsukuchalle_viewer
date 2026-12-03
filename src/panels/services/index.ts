@@ -11,6 +11,7 @@ import {
   isDefaultSaveMapOptions, parseSaveMapStatus, saveMapFlowNotice, saveMapMaxConsecutivePollFailures, saveMapPollIntervalMilliseconds,
   saveMapRequirementNotice, saveMapStopLabel, saveMapTimeoutWarning, saveMapWaitNotice, type SaveMapOptions, type SaveMapStatus,
 } from "./saveMap.ts";
+import { readErrorText } from "./readErrorText.ts";
 import { createSavedMapsSection } from "./savedMapsSection.ts";
 import "./services.css";
 
@@ -153,7 +154,8 @@ export function mountPanel(container: HTMLElement, context: PanelContext): () =>
     const start = await fetch(`/api/services/${localizationId}/save_map`, {
       method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(saveOptions),
     });
-    if (!start.ok) { message.textContent = "地図の保存を始められません。状態を確認してください。停止はしていません。"; return null; }
+    // 同じ名前の地図があるときなど、service-manager は保存を始める前に 409 で断る。その理由を出す。
+    if (!start.ok) { message.textContent = `地図の保存を始められません: ${await readErrorText(start)}。停止はしていません。`; return null; }
     message.textContent = "地図の保存を始めました。進行は localization の行に出ます。";
     await refresh();
     const status = await waitForSaveMap();

@@ -281,6 +281,61 @@ class UseMapTests(SavedMapsDirectoryTestCase):
         with self.assertRaises(manager_module.ServiceCallError):
             self.use_with(run, output="Traceback (most recent call last):\n")
 
+    @patch.object(manager_module, "run")
+    def test_the_checks_hold_the_action_lock_and_the_call_does_not(self, run):
+        # The call can take up to minutes: holding the lock through it would hold up drive, teleop and the others.
+        lock_held_at_status, lock_held_at_call = [], []
+        def status(key):
+            lock_held_at_status.append(manager_module.ACTION_LOCK.locked())
+            return LOCALIZATION_STATUS
+        def call(arguments, **keywords):
+            lock_held_at_call.append(manager_module.ACTION_LOCK.locked())
+            return Mock(stdout=use_map_output(success=True, message="reloaded", replaced_directory=""))
+        run.side_effect = call
+        with patch.object(self.manager, "status", side_effect=status):
+            self.manager.use_map("course")
+        self.assertEqual(lock_held_at_status, [True])
+        self.assertEqual(lock_held_at_call, [False])
+        self.assertFalse(manager_module.ACTION_LOCK.locked())
+
+    @patch.object(manager_module, "run")
+    def test_while_it_runs_localization_start_stop_and_another_use_map_are_refused_but_other_services_are_not(self, run):
+        refusals = {}
+        def call(arguments, **keywords):
+            if "exec" not in arguments:
+                return Mock(stdout="")
+            for label, attempt in (
+                ("stop", lambda: self.manager.action(manager_module.LOCALIZATION_ID, "stop")),
+                ("start", lambda: self.manager.action(manager_module.LOCALIZATION_ID, "start")),
+                ("use_map", lambda: self.manager.use_map("other")),
+            ):
+                try:
+                    attempt()
+                except manager_module.ConflictError as error:
+                    refusals[label] = str(error)
+            self.manager.action("drive", "stop")
+            return Mock(stdout=use_map_output(success=True, message="reloaded", replaced_directory=""))
+        run.side_effect = call
+        with patch.object(self.manager, "status", return_value=LOCALIZATION_STATUS):
+            self.manager.use_map("course")
+        self.assertEqual(set(refusals), {"stop", "start", "use_map"})
+        for message in refusals.values():
+            self.assertIn("use_map", message)
+        self.assertIn(["stop", "drive"], [call_arguments.args[0][-2:] for call_arguments in run.call_args_list])
+
+    @patch.object(manager_module, "run")
+    def test_the_mark_is_cleared_after_a_failure_or_a_refusal(self, run):
+        run.side_effect = subprocess.TimeoutExpired("docker", 1)
+        with patch.object(self.manager, "status", return_value=LOCALIZATION_STATUS), self.assertRaises(manager_module.ServiceCallError):
+            self.manager.use_map("course")
+        self.assertFalse(self.manager.use_map_running.locked())
+        with self.assertRaises(manager_module.ConflictError):
+            self.use_with(run, status=MAPPING_STATUS)
+        self.assertFalse(self.manager.use_map_running.locked())
+        run.side_effect = None
+        self.assertTrue(self.use_with(run)["ok"])
+        self.assertFalse(self.manager.use_map_running.locked())
+
 
 class SavedMapsRequestTests(SavedMapsDirectoryTestCase):
     def setUp(self):
@@ -355,16 +410,15 @@ class SavedMapsRequestTests(SavedMapsDirectoryTestCase):
             self.assertEqual(self.request("POST", "/services/drive/use_map", json.dumps({"name": "a"}), JSON_HEADERS)[0], 404)
         use_map.assert_not_called()
 
-    def test_use_map_holds_the_action_lock(self):
-        lock_was_held = []
+    def test_the_handler_leaves_the_action_lock_to_use_map(self):
+        # Manager.use_map takes the lock for its checks only; the handler must not hold it around the whole call.
+        lock_was_free = []
         def use_map(name):
-            is_acquired = manager_module.ACTION_LOCK.acquire(blocking=False)
-            if is_acquired: manager_module.ACTION_LOCK.release()
-            lock_was_held.append(not is_acquired)
+            lock_was_free.append(not manager_module.ACTION_LOCK.locked())
             return {"ok": True, "message": "", "replaced_directory": ""}
         with patch.object(self.manager, "use_map", side_effect=use_map):
             self.request("POST", "/services/localization/use_map", json.dumps({"name": "course"}), JSON_HEADERS)
-        self.assertEqual(lock_was_held, [True])
+        self.assertEqual(lock_was_free, [True])
 
 
 if __name__ == "__main__": unittest.main()

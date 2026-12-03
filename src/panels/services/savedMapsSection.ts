@@ -6,6 +6,7 @@ import type { WriteGate } from "../../control/writeGate.ts";
 import {
   describeSavedMap, describeUseMapAvailability, parseSavedMapList, parseUseMapResponse, type LocalizationRunState, type SavedMap,
 } from "./savedMaps.ts";
+import { readErrorText } from "./readErrorText.ts";
 
 const headers = { "X-Requested-With": "tsukuchalle-viewer" };
 const relocalizeNotice = "読み直したあとは、初期位置を設定し直してください（GNSS を使う設定なら、GNSS で合わせ直すのを待ちます）。";
@@ -16,16 +17,6 @@ export type SavedMapsSection = {
   update: (localization: LocalizationRunState | undefined) => void;
   dispose: () => void;
 };
-
-async function readErrorText(response: Response): Promise<string> {
-  try {
-    const body: unknown = await response.json();
-    const error = typeof body === "object" && body !== null ? (body as Record<string, unknown>)["error"] : undefined;
-    return typeof error === "string" ? error : `HTTP ${String(response.status)}`;
-  } catch {
-    return `HTTP ${String(response.status)}`;
-  }
-}
 
 export function createSavedMapsSection(writeGate: WriteGate): SavedMapsSection {
   // サービスの行（section）と分けるため div にする。

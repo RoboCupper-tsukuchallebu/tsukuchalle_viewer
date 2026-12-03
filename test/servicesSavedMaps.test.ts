@@ -158,6 +158,32 @@ test("使えない名前のときは確認を出さず、理由を出して何�
   expect(posts(fetchMock)).toHaveLength(0);
 });
 
+test("同じ名前の地図があって保存を始められない（409）ときは、その理由を出し、停止を送らない", async () => {
+  const taken = "a saved map named course already exists: choose another name";
+  const { panel, fetchMock } = mount({
+    services: () => [runningMapping],
+    respond: (url, init) => (init.method === "POST" && url.endsWith("/save_map") ? { ok: false, status: 409, body: { error: taken } } : undefined),
+  });
+  await vi.waitFor(() => { expect(nameInput(panel)).not.toBeNull(); });
+  typeName(panel, "course");
+  stopButton(panel)?.click();
+  confirmDialog();
+  await vi.waitFor(() => { expect(statusText(panel)).toContain(taken); });
+  expect(statusText(panel)).toContain("停止はしていません");
+  expect(posts(fetchMock).map(([url]) => url)).toEqual(["/api/services/localization/save_map"]);
+});
+
+test("保存を始められず、理由を読めないときは HTTP の番号を出す", async () => {
+  const { panel } = mount({
+    services: () => [runningMapping],
+    respond: (url, init) => (init.method === "POST" && url.endsWith("/save_map") ? { ok: false, status: 502, body: "not json object" } : undefined),
+  });
+  await vi.waitFor(() => { expect(nameInput(panel)).not.toBeNull(); });
+  stopButton(panel)?.click();
+  confirmDialog();
+  await vi.waitFor(() => { expect(statusText(panel)).toContain("地図の保存を始められません: HTTP 502"); });
+});
+
 test("入れた名前と選択は、状態が変わって描き直しても残る", async () => {
   vi.useFakeTimers();
   let elapsedSeconds = 0;

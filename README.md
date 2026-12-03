@@ -427,7 +427,7 @@ nav の API（nginx の `/api/services` の先）: `GET /services/nav/config` �
 
 | 選び方 | 保存先 |
 | --- | --- |
-| 名前を入れる | `data/maps/<名前>/`。名前は英数字・`-`・`_` の 1〜64 文字（lightnav と同じ規則）。同じ名前があれば、service-manager が保存の前に 409 で断ります（失敗の確認で「ループなしで止める」を勧めないため） |
+| 名前を入れる | `data/maps/<名前>/`。名前は英数字・`-`・`_` の 1〜64 文字（lightnav と同じ規則）。同じ名前があれば、service-manager が保存の前に 409 で断ります（失敗の確認で「ループなしで止める」を勧めないため）。画面はその理由を出し、停止しません |
 | 名前が空 | `data/maps/map-YYYYMMDD-HHMM/`（日時はコンテナの時刻） |
 | 上書きする | `data/map` を置き換えます。今の `data/map` は `data/maps/map-<日時>-replaced/` に移します（消しません）。名前の欄は使えなくなります |
 
@@ -440,7 +440,7 @@ nav の API（nginx の `/api/services` の先）: `GET /services/nav/config` �
 
 - 押せるのは、書き込みのスイッチが入っていて、localization が自己位置推定（`localization` モード）で動いているときだけです。**地図作成中は押せず、service-manager も 409 で断ります。** `map.pcd` が無い地図も押せません。
 - 確認画面を必ず出します（走行中は使わない、読み直したあとは初期位置を設定し直す）。
-- service-manager は action のロックの中で呼び、応答を待ちます（コンテナの中の上限は 120 秒。nginx の 180 秒より前に終わります）。
+- service-manager は応答を待ちます（コンテナの中の上限は 120 秒。nginx の 180 秒より前に終わります）。操作のロックは、呼ぶ前の確かめ（localization が自己位置推定で動いているか）の間だけ持ちます。呼んでいる間は、localization の起動・停止と、もう 1 つの「この地図を使う」を 409 で断ります。drive・teleop などほかのサービスの操作は待たされません（保存と同じ考え方です）。
 
 API: `GET /services/maps` は `{"maps": [{"name", "modified_at", "is_replaced", "has_map_pcd", "has_map_yaml"}]}`（更新時刻の新しい順、最大 200 件。GET 以外は 405、`data/maps` が無ければ 409）。場所は `LIGHTNAV_DIR/data/maps` に固定です（lightnav の `saved_maps_dir` が既定のときの場所）。`POST /services/localization/save_map` の本文は任意で、付けるときは `{"name": "<名前か空>", "overwrite": true | false}`（この 2 つだけ。名前と `true` は一緒に使えません）。本文なしは今までどおり `~/save_map`（Trigger）です。`save_map` の状態には `saved_directory` が付きます。`POST /services/localization/use_map` は本文 `{"name": "<名前>"}` で、成功は 200 と `{"ok": true, "message", "replaced_directory"}`、lightnav が断ったとき・動いていない・地図作成中は 409、呼べなかった・時間切れは 502 です。
 

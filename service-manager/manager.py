@@ -393,6 +393,9 @@ class Manager:
         self.config = config
         self.environ = environ
         self.save_map_job = SaveMapJob()
+        # Held (non-blocking) while a use_map call runs. The call can take minutes, so ACTION_LOCK is held only for the checks at its start;
+        # this marker keeps localization from being started or stopped, and a second use_map from running, until the call ends.
+        self.use_map_running = threading.Lock()
         self.nav_config_items = nav_config.load_items()
         for name in ("DRIVERS_DIR", "LIGHTNAV_DIR", "BAGS_DIR"):
             value = environ.get(name, "")
@@ -419,6 +422,8 @@ class Manager:
 
     def action(self, key, action, selection=None, *, without_loop_closure=False):
         item = self.config[key]
+        if key == LOCALIZATION_ID and self.use_map_running.locked():
+            raise ConflictError("a saved map is being loaded (use_map): wait for it to finish")
         if (selection is not None) != (key == LOCALIZATION_ID and action == "start"):
             raise InvalidRequestError("selection is required for localization start only")
         # "up -d" on a running container would recreate it with the new settings, which stops a mapping run without asking.
@@ -555,7 +560,20 @@ class Manager:
         return {"maps": maps[:MAXIMUM_LISTED_SAVED_MAPS]}
 
     def use_map(self, name):
-        """Make the saved map `name` the active map (lightnav `~/use_map`): only while localization runs in localization mode. Call with ACTION_LOCK held."""
+        """Make the saved map `name` the active map (lightnav `~/use_map`): only while localization runs in localization mode.
+
+        Call without ACTION_LOCK held. The lock is taken only for the checks; the call itself (up to minutes) runs outside it under
+        `use_map_running`, which refuses a localization start or stop and another use_map meanwhile (the same idea as save_map).
+        """
+        with ACTION_LOCK:
+            self.begin_use_map(name)
+        try:
+            return self.call_use_map(name)
+        finally:
+            self.use_map_running.release()
+
+    def begin_use_map(self, name):
+        """Check that use_map is allowed now and mark it running. Call with ACTION_LOCK held."""
         if not saved_maps.is_valid_saved_map_name(name):
             raise InvalidRequestError("invalid map name")
         status = self.status(LOCALIZATION_ID)
@@ -565,6 +583,10 @@ class Manager:
             raise ConflictError("use_map is refused while mapping: stop mapping and start localization mode")
         if status["mode"] != "localization":
             raise ConflictError("localization is not running in localization mode")
+        if not self.use_map_running.acquire(blocking=False):
+            raise ConflictError("another saved map is being loaded (use_map): wait for it to finish")
+
+    def call_use_map(self, name):
         output = self.call_service_in_container(
             self.config[LOCALIZATION_ID], USE_MAP_SERVICE_NAME, USE_MAP_SERVICE_TYPE, f"{{name: '{name}'}}", USE_MAP_TIMEOUT_SECONDS)
         response = saved_maps.parse_service_response(output)
@@ -1030,7 +1052,7 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(200, result)
 
     def handle_use_map(self):
-        """POST {"name"}: make a saved map the active one. Under the action lock (no start or stop of localization meanwhile)."""
+        """POST {"name"}: make a saved map the active one. The action lock is held only for the checks (see Manager.use_map)."""
         if self.command != "POST":
             self.respond(405, {"error": "method not allowed"}); return
         try:
@@ -1038,8 +1060,7 @@ class Handler(BaseHTTPRequestHandler):
         except InvalidRequestError as error:
             self.respond(400, {"error": str(error)}); return
         try:
-            with ACTION_LOCK:
-                result = self.manager.use_map(name)
+            result = self.manager.use_map(name)
         except InvalidRequestError as error:
             self.respond(400, {"error": str(error)}); return
         except ConflictError as error:
