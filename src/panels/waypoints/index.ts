@@ -1,4 +1,4 @@
-import { BufferGeometry, Float32BufferAttribute, Group, Line, LineBasicMaterial, Mesh, MeshBasicMaterial, SphereGeometry } from "three";
+import { BufferGeometry, Float32BufferAttribute, Group, Line, LineBasicMaterial, Mesh, MeshBasicMaterial, SphereGeometry, Sprite } from "three";
 import { staleThresholdMs, topicNames } from "../../config.ts";
 import { requestConfirmation } from "../../control/confirmDialog.ts";
 import { actionRoot, createGoal, MissionClient, record, type Waypoint } from "../../control/missionClient.ts";
@@ -7,10 +7,16 @@ import type { MountPanel, PanelContext } from "../../layout/panelContext.ts";
 import { waypointStore } from "../../store/waypointStore.ts";
 import { createGamepadImportControl } from "./gamepadImportControl.ts";
 import { describeChangesFromSent } from "./sentChanges.ts";
+import { createNumberSprite, disposeNumberSprite } from "../3d/numberSprite.ts";
 import { addOverlay, getRobotPoseInMap, onGroundClick, onGroundClickRejected, registerDragHandles } from "../3d/viewApi.ts";
+import { createWaypointFileControl } from "./waypointFileControl.ts";
 
 const markerRadius = 0.2;
 const markerColor = 0xffaa00;
+/** 点の番号の色。ゲームパッドの点の番号（黄緑）と見分けられるよう、この一覧の点と同じ橙にする。 */
+export const waypointNumberColor = markerColor;
+/** 番号を印の上に浮かせる高さ（m）。 */
+const numberLiftMeters = 0.3;
 let missionResult = "";
 let latestGoalId: Uint8Array | undefined;
 const resultListeners = new Set<(message: string) => void>();
@@ -39,7 +45,9 @@ function isLatestGoal(goalId: Uint8Array): boolean {
 function clearOverlay(overlay: Group): void {
   for (const child of [...overlay.children]) {
     overlay.remove(child);
-    if (child instanceof Mesh || child instanceof Line) {
+    if (child instanceof Sprite) {
+      disposeNumberSprite(child as Sprite);
+    } else if (child instanceof Mesh || child instanceof Line) {
       const object = child as Mesh<BufferGeometry, MeshBasicMaterial> | Line<BufferGeometry, LineBasicMaterial>;
       object.geometry.dispose();
       object.material.dispose();
@@ -77,6 +85,9 @@ function makeCoordinateLabel(name: "x" | "y", point: Waypoint, index: number): H
 
 function makeRow(point: Waypoint, index: number): HTMLLIElement {
   const row = document.createElement("li");
+  const number = document.createElement("strong");
+  number.dataset["role"] = "waypoint-number";
+  number.textContent = String(index + 1);
   const radiusLabel = document.createElement("label");
   radiusLabel.textContent = "到達半径 m ";
   const radius = document.createElement("input");
@@ -92,7 +103,7 @@ function makeRow(point: Waypoint, index: number): HTMLLIElement {
     waypointStore.radius(index, radius.valueAsNumber);
   });
   radiusLabel.append(radius);
-  row.append(makeCoordinateLabel("x", point, index), makeCoordinateLabel("y", point, index), radiusLabel, makeButton("↑", () => { waypointStore.move(index, -1); }),
+  row.append(number, " ", makeCoordinateLabel("x", point, index), makeCoordinateLabel("y", point, index), radiusLabel, makeButton("↑", () => { waypointStore.move(index, -1); }),
     makeButton("↓", () => { waypointStore.move(index, 1); }),
     makeButton("削除", () => { waypointStore.remove(index); }));
   return row;
@@ -107,10 +118,12 @@ function renderOverlay(overlay: Group, points: readonly Waypoint[]): number {
   clearOverlay(overlay);
   const pose = getRobotPoseInMap();
   const height = pose.isAvailable ? pose.z : 0;
-  for (const point of points) {
+  for (const [index, point] of points.entries()) {
     const marker = new Mesh(new SphereGeometry(markerRadius), new MeshBasicMaterial({ color: markerColor }));
     marker.position.set(point.x, point.y, height);
-    overlay.add(marker);
+    const number = createNumberSprite(index + 1, waypointNumberColor);
+    number.position.set(point.x, point.y, height + numberLiftMeters);
+    overlay.add(marker, number);
   }
   if (points.length < 2) return height;
   const geometry = new BufferGeometry();
@@ -178,7 +191,9 @@ export const mountPanel: MountPanel = (container, context) => {
   const hint = document.createElement("p");
   hint.textContent = "3D の地面をクリックして配置します（map 座標）。橙色の点をドラッグすると動かせます。x・y は一覧の数値でも直せます。";
   const gamepadImport = createGamepadImportControl(context);
+  const fileControl = createWaypointFileControl();
   const list = document.createElement("ol");
+  list.classList.add("waypoint-list");
   const unsentNotice = document.createElement("p");
   unsentNotice.dataset["role"] = "unsent-notice";
   const client = new MissionClient(context.connections.writing);
@@ -194,7 +209,7 @@ export const mountPanel: MountPanel = (container, context) => {
   const previousStatus = context.topicStore.get(`${actionRoot}/status`);
   if (previousFeedback) feedback.textContent = missionFeedbackText(previousFeedback.value);
   if (previousStatus) status.textContent = missionStatusText(previousStatus.value);
-  container.append(heading, hint, gamepadImport.element, list, unsentNotice, send, result, feedback, status);
+  container.append(heading, hint, gamepadImport.element, fileControl.element, list, unsentNotice, send, result, feedback, status);
   const overlay = new Group();
   const releaseOverlay = addOverlay(overlay);
   const renderNotice = () => {
@@ -231,6 +246,7 @@ export const mountPanel: MountPanel = (container, context) => {
   return () => {
     releases.forEach((release) => { release(); });
     gamepadImport.dispose();
+    fileControl.dispose();
     clearOverlay(overlay);
     releaseOverlay();
     resultListeners.delete(resultListener);

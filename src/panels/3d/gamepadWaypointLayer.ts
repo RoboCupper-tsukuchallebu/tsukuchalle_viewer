@@ -1,46 +1,21 @@
 // ゲームパッドで登録した waypoint の 3D の部分。各点に印と番号（1 始まり）を置き、順に線でつなぐ。
 import {
-  BufferGeometry, CanvasTexture, Group, Line, LineBasicMaterial, Points, PointsMaterial, Sprite, SpriteMaterial, type Object3D, type Scene,
+  BufferGeometry, Group, Line, LineBasicMaterial, Points, PointsMaterial, Sprite, type Object3D, type Scene,
 } from "three";
+import { createNumberSprite, disposeNumberSprite } from "./numberSprite.ts";
 import { extractPathPoints } from "./pathLayer.ts";
 
 export const gamepadWaypointLabel = "ゲームパッドの waypoint";
 
 /** 走行経路（黄）・軌跡（水色）・走行経路の waypoint の印（紫）・走行デバッグの各色と見分けられる色。 */
-const waypointColor = 0x99ff33;
+export const gamepadWaypointColor = 0x99ff33;
 const markerSizePixels = 12;
-/** 番号の高さ（画面の高さに対する割合）。sizeAttenuation を切るので、遠くても読める。 */
-const numberHeightRatio = 0.05;
 /** 番号を印の上に浮かせる高さ（m）。 */
 const numberLiftMeters = 0.3;
-const numberCanvasSizePixels = 64;
-const numberFont = "bold 44px sans-serif";
-
-function createNumberSprite(number: number): Sprite {
-  const canvas = document.createElement("canvas");
-  canvas.width = numberCanvasSizePixels;
-  canvas.height = numberCanvasSizePixels;
-  const context = canvas.getContext("2d");
-  if (context) {
-    context.font = numberFont;
-    context.textAlign = "center";
-    context.textBaseline = "middle";
-    context.lineWidth = 6;
-    context.strokeStyle = "#000000";
-    context.strokeText(String(number), numberCanvasSizePixels / 2, numberCanvasSizePixels / 2);
-    context.fillStyle = `#${waypointColor.toString(16)}`;
-    context.fillText(String(number), numberCanvasSizePixels / 2, numberCanvasSizePixels / 2);
-  }
-  const sprite = new Sprite(new SpriteMaterial({ map: new CanvasTexture(canvas), transparent: true, depthWrite: false, sizeAttenuation: false }));
-  sprite.name = String(number);
-  sprite.scale.set(numberHeightRatio, numberHeightRatio, 1);
-  return sprite;
-}
 
 function disposeChild(child: Object3D): void {
   if (child instanceof Sprite) {
-    child.material.map?.dispose();
-    child.material.dispose();
+    disposeNumberSprite(child as Sprite);
   } else if (child instanceof Line || child instanceof Points) {
     (child as Line | Points).geometry.dispose();
     ((child as Line | Points).material as LineBasicMaterial | PointsMaterial).dispose();
@@ -74,14 +49,14 @@ export function createGamepadWaypointLayer(scene: Scene) {
       if (extracted.points.length === 0) return true;
       frame = extracted.frame;
       object.add(
-        new Line(new BufferGeometry().setFromPoints(extracted.points), new LineBasicMaterial({ color: waypointColor })),
+        new Line(new BufferGeometry().setFromPoints(extracted.points), new LineBasicMaterial({ color: gamepadWaypointColor })),
         new Points(
           new BufferGeometry().setFromPoints(extracted.points),
-          new PointsMaterial({ color: waypointColor, size: markerSizePixels, sizeAttenuation: false }),
+          new PointsMaterial({ color: gamepadWaypointColor, size: markerSizePixels, sizeAttenuation: false }),
         ),
       );
       extracted.points.forEach((point, index) => {
-        const sprite = createNumberSprite(index + 1);
+        const sprite = createNumberSprite(index + 1, gamepadWaypointColor);
         sprite.position.set(point.x, point.y, point.z + numberLiftMeters);
         object.add(sprite);
       });
