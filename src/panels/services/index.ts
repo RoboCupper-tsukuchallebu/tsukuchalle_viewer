@@ -2,14 +2,16 @@ import { requestConfirmation } from "../../control/confirmDialog.ts";
 import type { PanelContext } from "../../layout/panelContext.ts";
 import {
   defaultLocalizationSelection, describeRunningLocalization, isLocalizationModeId, isLocalizationParamsId,
-  localizationModeOptions, localizationParamsOptions, findModeLabel, findParamsLabel, mapOverwriteNotice,
+  localizationModeOptions, localizationParamsOptions, findModeLabel, findParamsLabel, mapSaveNotice,
   type LocalizationSelection,
 } from "./localizationOptions.ts";
+import { createMapSaveOptionsControl } from "./mapSaveOptionsControl.ts";
 import {
-  describeSaveMapOutcome, describeSaveMapRow, findSaveMapStatus, parseSaveMapStatus, saveMapFlowNotice,
-  saveMapMaxConsecutivePollFailures, saveMapPollIntervalMilliseconds, saveMapRequirementNotice, saveMapStopLabel, saveMapTimeoutWarning,
-  saveMapWaitNotice, type SaveMapStatus,
+  defaultSaveMapOptions, describeInvalidSavedMapName, describeSaveMapDestination, describeSaveMapOutcome, describeSaveMapRow, findSaveMapStatus,
+  isDefaultSaveMapOptions, parseSaveMapStatus, saveMapFlowNotice, saveMapMaxConsecutivePollFailures, saveMapPollIntervalMilliseconds,
+  saveMapRequirementNotice, saveMapStopLabel, saveMapTimeoutWarning, saveMapWaitNotice, type SaveMapOptions, type SaveMapStatus,
 } from "./saveMap.ts";
+import { createSavedMapsSection } from "./savedMapsSection.ts";
 import "./services.css";
 
 // mode と params は localization だけに付く。動いていなければ null。
@@ -26,18 +28,21 @@ function describeService(service: Service): string {
   return `${labels[service.id] ?? service.id}: ${state}${runningSelection} / 起動時刻: ${service.started_at ?? "—"} / イメージ: ${service.image_tag ?? "—"}`;
 }
 
-function buildConfirmationLines(service: Service, action: "start" | "stop", verb: string, selection: LocalizationSelection): string[] {
+function buildConfirmationLines(
+  service: Service, action: "start" | "stop", verb: string, selection: LocalizationSelection, saveOptions: SaveMapOptions,
+): string[] {
   const lines = [`${labels[service.id] ?? service.id}を${verb}します。`];
   if (service.id === "drive" && action === "start") lines.push("モーターはゲームパッドの Start まで動かない");
   if (service.id === "bag_record" && action === "stop") lines.push("記録を終了し、保存が完了するまで待ちます。");
   if (service.id === localizationId && action === "start") {
     lines.push(`モード: ${findModeLabel(selection.mode) ?? selection.mode}`, `設定: ${findParamsLabel(selection.params) ?? selection.params}`);
-    if (selection.mode === "mapping") lines.push(mapOverwriteNotice);
+    if (selection.mode === "mapping") lines.push(mapSaveNotice);
   }
   if (isMappingStop(service, action)) {
-    lines.push(mapOverwriteNotice, "地図の保存が終わるまで待ちます。");
     // 保存が済んでいれば、もう一度は求めない（止めたときの保存は、済んだ地図を上書きしない）。
-    lines.push(...(isLoopClosureSaveDone(service) ? ["保存は済んでいます。"] : [saveMapFlowNotice, saveMapRequirementNotice, saveMapWaitNotice]));
+    lines.push(...(isLoopClosureSaveDone(service)
+      ? ["保存は済んでいます。"]
+      : [describeSaveMapDestination(saveOptions), "地図の保存が終わるまで待ちます。", saveMapFlowNotice, saveMapRequirementNotice, saveMapWaitNotice]));
   }
   return lines;
 }
@@ -75,7 +80,10 @@ export function mountPanel(container: HTMLElement, context: PanelContext): () =>
   const message = document.createElement("p");
   message.setAttribute("role", "status");
   const list = document.createElement("div");
-  container.append(title, message, list);
+  // 地図作成の保存の名前と上書き。描き直しても入れた値を失わないよう、1 度だけ作る。
+  const mapSaveOptions = createMapSaveOptionsControl();
+  const savedMapsSection = createSavedMapsSection(context.writeGate);
+  container.append(title, message, list, savedMapsSection.element);
   // busy は短い要求の間だけ全体を塞ぐ。savingMapStop は、地図の保存を待つ（分の単位の）間に localization の行だけを塞ぐ。
   const state = { disposed: false, busy: false, polling: false, savingMapStop: false };
   let services: Service[] = [];
@@ -101,8 +109,8 @@ export function mountPanel(container: HTMLElement, context: PanelContext): () =>
     const isMapping = service.running ? service.mode === "mapping" : localizationSelection.mode === "mapping";
     if (service.id !== localizationId || !isMapping) return null;
     const notice = document.createElement("p");
-    notice.dataset.control = "map-overwrite-notice";
-    notice.textContent = `地図作成: ${mapOverwriteNotice}`;
+    notice.dataset.control = "map-save-notice";
+    notice.textContent = `地図作成: ${mapSaveNotice}`;
     return notice;
   };
   const isWriteStillAllowed = () => context.writeGate.isEnabled && !state.disposed;
@@ -129,10 +137,10 @@ export function mountPanel(container: HTMLElement, context: PanelContext): () =>
     return null;
   };
   // 保存の待ちは、localization の行だけを塞ぐ。ほかのサービスの操作と定期の更新は続ける。
-  const runSaveMapStep = async (): Promise<{ summary: string; isWithoutLoopClosure: boolean } | null> => {
+  const runSaveMapStep = async (saveOptions: SaveMapOptions): Promise<{ summary: string; isWithoutLoopClosure: boolean } | null> => {
     state.savingMapStop = true; render();
     try {
-      const outcome = await saveMapBeforeStop();
+      const outcome = await saveMapBeforeStop(saveOptions);
       // 失敗のときの 2 つ目の確認のあとにも、スイッチを確かめ直す。
       if (outcome !== null && !isWriteStillAllowed()) { message.textContent = `${outcome.summary}書き込みが無効になったので、停止していません。`; return null; }
       return outcome;
@@ -140,9 +148,11 @@ export function mountPanel(container: HTMLElement, context: PanelContext): () =>
     finally { state.savingMapStop = false; render(); void refresh(); }
   };
   // 止める前の保存。止めてよければ、画面に出す結果の文と、ループなしで止めるか（失敗のあとにそう選んだとき）を返す。止めないなら null。
-  const saveMapBeforeStop = async (): Promise<{ summary: string; isWithoutLoopClosure: boolean } | null> => {
+  const saveMapBeforeStop = async (saveOptions: SaveMapOptions): Promise<{ summary: string; isWithoutLoopClosure: boolean } | null> => {
     message.textContent = "地図の保存を始めます。";
-    const start = await fetch(`/api/services/${localizationId}/save_map`, { method: "POST", headers });
+    const start = await fetch(`/api/services/${localizationId}/save_map`, {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(saveOptions),
+    });
     if (!start.ok) { message.textContent = "地図の保存を始められません。状態を確認してください。停止はしていません。"; return null; }
     message.textContent = "地図の保存を始めました。進行は localization の行に出ます。";
     await refresh();
@@ -152,8 +162,11 @@ export function mountPanel(container: HTMLElement, context: PanelContext): () =>
     // 待つ間（分の単位）にスイッチが切られたら、そのあとの確認も停止も出さない。
     if (!isWriteStillAllowed()) { message.textContent = `${outcome} 書き込みが無効になったので、停止していません。`; return null; }
     if (status.state === "succeeded") return { summary: `${outcome} `, isWithoutLoopClosure: false };
+    // 止めたときの保存は、日時の名前で別に保存する（lightnav の既定）。選んだ名前・上書きは使われない。
+    const optionsNotice = isDefaultSaveMapOptions(saveOptions) ? [] : ["ループなしで止めると、名前と「上書きする」は使われず、data/maps/map-<日時>/ に別に保存します。"];
     const isStopAnyway = await requestConfirmation({
-      title: "地図の保存に失敗", lines: [outcome, "止めると、ループ閉じ込みなしの保存になります。止めますか。"], confirmLabel: "ループなしで止める", cancelLabel: "止めない",
+      title: "地図の保存に失敗", lines: [outcome, "止めると、ループ閉じ込みなしの保存になります。止めますか。", ...optionsNotice],
+      confirmLabel: "ループなしで止める", cancelLabel: "止めない",
       ...(status.timedOut ? { warnings: [saveMapTimeoutWarning] } : {}),
     });
     if (!isStopAnyway || state.disposed) { message.textContent = `${outcome} 停止はしていません。地図作成は続いています。`; return null; }
@@ -178,8 +191,11 @@ export function mountPanel(container: HTMLElement, context: PanelContext): () =>
         // 確認画面を開いている間に選択が変わっても、確認した内容をそのまま送る。
         const confirmedSelection = localizationSelection;
         const asksSaveMap = isMappingStop(service, action) && !isLoopClosureSaveDone(service);
+        const saveOptions = asksSaveMap ? mapSaveOptions.read() : defaultSaveMapOptions;
+        const invalidName = describeInvalidSavedMapName(saveOptions.name);
+        if (invalidName !== null) { message.textContent = `地図の名前が使えません。${invalidName}`; return; }
         const confirmed = await requestConfirmation({
-          title: `${labels[service.id] ?? service.id}を${verb}`, lines: buildConfirmationLines(service, action, verb, confirmedSelection),
+          title: `${labels[service.id] ?? service.id}を${verb}`, lines: buildConfirmationLines(service, action, verb, confirmedSelection, saveOptions),
           confirmLabel: asksSaveMap ? saveMapStopLabel : verb,
         });
         // 状態は確認画面を開いている間にも変わる。
@@ -189,7 +205,7 @@ export function mountPanel(container: HTMLElement, context: PanelContext): () =>
         let savedSummary = "";
         let isWithoutLoopClosure = false;
         if (asksSaveMap) {
-          const outcome = await runSaveMapStep();
+          const outcome = await runSaveMapStep(saveOptions);
           if (outcome === null) return;
           ({ summary: savedSummary, isWithoutLoopClosure } = outcome);
         }
@@ -211,6 +227,7 @@ export function mountPanel(container: HTMLElement, context: PanelContext): () =>
             return;
           }
           if (!response.ok) throw new Error();
+          if (isMappingStop(service, action)) mapSaveOptions.reset();
           message.textContent = `${savedSummary}${verb}しました。`;
         } catch { message.textContent = `${verb}に失敗しました。状態を確認してください。`; }
         finally { state.busy = false; render(); await refresh(); }
@@ -224,10 +241,12 @@ export function mountPanel(container: HTMLElement, context: PanelContext): () =>
         row.append(saveMapRow);
       }
       if (service.id === localizationId && !service.running) row.append(createLocalizationControls());
+      if (isMappingStop(service, "stop") && service.running && !isLoopClosureSaveDone(service)) row.append(mapSaveOptions.element);
       const overwriteNotice = createMapOverwriteNotice(service);
       if (overwriteNotice) row.append(overwriteNotice);
       row.append(button); list.append(row);
     }
+    savedMapsSection.update(services.find((service) => service.id === localizationId));
   };
   const refresh = async () => {
     if (state.disposed || document.hidden || state.busy || state.polling) return;
@@ -248,5 +267,5 @@ export function mountPanel(container: HTMLElement, context: PanelContext): () =>
   const unsubscribe = context.writeGate.subscribe(render);
   const timer = window.setInterval(() => { void refresh(); }, 2000);
   void refresh();
-  return () => { state.disposed = true; clearInterval(timer); unsubscribe(); };
+  return () => { state.disposed = true; savedMapsSection.dispose(); clearInterval(timer); unsubscribe(); };
 }

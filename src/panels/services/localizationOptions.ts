@@ -20,7 +20,8 @@ export type LocalizationSelection = { mode: LocalizationModeId; params: Localiza
 // 画面を開いた直後の選択。lightweight-nav-stack の compose.yaml の既定と同じ。地図作成は既定にしない。
 export const defaultLocalizationSelection: LocalizationSelection = { mode: "localization", params: "robot" };
 
-export const mapOverwriteNotice = "止めると data/map の地図が上書きされます。";
+// lightweight-nav-stack#134 から、地図作成の保存（止めたときの保存を含む）は data/map を上書きしない。
+export const mapSaveNotice = "地図作成の地図は data/maps/<名前>/ に別に保存し、data/map は上書きしません（止めるときに「上書きする」を選んだときだけ置き換えます）。";
 
 export function findModeLabel(identifier: unknown): string | undefined {
   return localizationModeOptions.find((option) => option.id === identifier)?.label;
