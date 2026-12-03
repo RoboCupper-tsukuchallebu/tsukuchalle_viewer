@@ -2,6 +2,7 @@ import type { PanelContext } from "../../layout/panelContext.ts";
 import type { CloudLayer } from "./cloudLayer.ts";
 import type { ControlsForm } from "./controlsForm.ts";
 import type { CloudLayerId } from "./layers.ts";
+import { bindMissingTopicHints } from "./missingTopicHints.ts";
 
 export function bindCloudSubscriptions(
   context: PanelContext,
@@ -48,7 +49,9 @@ export function bindCloudSubscriptions(
     subscribeVelodyne();
     resetLayer("velodyne");
   };
+  const releaseMissingHints = bindMissingTopicHints(client, form);
   return () => {
+    releaseMissingHints();
     releasePointCloud();
     releaseMap();
     releaseVelodyne?.();

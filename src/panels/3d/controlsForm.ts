@@ -3,6 +3,9 @@ import { cloudTopicChoices, pointCloudLimits, topicNames } from "../../config.ts
 /** 候補の一覧（datalist）の id をフォームごとに別にする。 */
 let topicListCount = 0;
 
+/** 選んだトピックが bridge に出ていない（advertise されていない）ときに、欄のそばに出す一言。 */
+export const missingTopicHintText = "このトピックは今出ていません。間引くノードが止まっていれば、一覧から元のトピックを選んでください。";
+
 export function clampMaximumPoints(text: string, fallback: number, upperBound: number): number {
   const value = Number(text);
   if (!text.trim() || !Number.isFinite(value)) return fallback;
@@ -88,27 +91,36 @@ export function createControlsForm() {
     label(text, input);
     return input;
   };
-  /** 先頭を既定にし、ほかの候補も一覧から選べる欄（自由に入力もできる）。 */
+  /** 先頭を既定にし、ほかの候補も一覧から選べる欄（自由に入力もできる）。欄の後ろに、トピックが出ていないときの一言を置く。 */
   const topicChoiceInput = (text: string, choices: readonly string[]) => {
     const input = topicInput(text, choices[0] ?? "");
     const list = document.createElement("datalist");
     topicListCount += 1;
     list.id = `view-3d-topic-choices-${topicListCount}`;
     list.append(...choices.map((choice) => Object.assign(document.createElement("option"), { value: choice })));
-    root.append(list);
+    const missingHint = document.createElement("span");
+    missingHint.className = "view-3d-topic-missing";
+    missingHint.setAttribute("role", "status");
+    missingHint.textContent = missingTopicHintText;
+    missingHint.hidden = true;
+    root.append(missingHint, list);
     input.setAttribute("list", list.id);
-    return input;
+    return { input, missingHint };
   };
-  const pointCloudInput = topicChoiceInput("点群 ", cloudTopicChoices.pointCloud);
-  const velodyneInput = topicChoiceInput("velodyne のトピック ", cloudTopicChoices.velodyne);
+  const pointCloud = topicChoiceInput("点群 ", cloudTopicChoices.pointCloud);
+  const pointCloudInput = pointCloud.input;
+  const velodyneTopic = topicChoiceInput("velodyne のトピック ", cloudTopicChoices.velodyne);
+  const velodyneInput = velodyneTopic.input;
   const updateWarning = () => {
     warning.hidden = !(velodyne.checked && velodyneInput.value === topicNames.velodynePoints);
   };
   velodyne.addEventListener("change", updateWarning);
   velodyneInput.addEventListener("change", updateWarning);
-  const mapInput = topicChoiceInput("保存地図 ", cloudTopicChoices.savedMap);
+  const savedMap = topicChoiceInput("保存地図 ", cloudTopicChoices.savedMap);
+  const mapInput = savedMap.input;
   const trajectoryInput = topicInput("軌跡 ", topicNames.savedTrajectory);
-  return { root, frame, limit, mapLimit, velodyne, navigationDebug, navigationDebugText, gamepadWaypoints, obstacle, unknownCells, zoneDimensions, obstacleStatus, zoneSource, zoneWarning, pointCloudInput, velodyneInput, mapInput, trajectoryInput };
+  const missingTopicHints = { pointCloud: pointCloud.missingHint, velodyne: velodyneTopic.missingHint, savedMap: savedMap.missingHint };
+  return { root, frame, limit, mapLimit, velodyne, navigationDebug, navigationDebugText, gamepadWaypoints, obstacle, unknownCells, zoneDimensions, obstacleStatus, zoneSource, zoneWarning, pointCloudInput, velodyneInput, mapInput, trajectoryInput, missingTopicHints };
 }
 
 export type ControlsForm = ReturnType<typeof createControlsForm>;
