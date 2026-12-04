@@ -85,13 +85,13 @@ const typeInto = (input: HTMLInputElement, value: string) => {
 };
 
 describe("一覧の各点の、到着時の行動", () => {
-  it("行動の選択肢は 通過・止まる・待つ・一時停止 の 4 つ（MANUAL は出さない）", () => {
+  it("行動の選択肢は 通過・止まる・待つ・一時停止・手動区間 の 5 つ", () => {
     dispose = mountPanel(container, createContext());
     waypointStore.add(1, 2);
 
     const options = [...control<HTMLSelectElement>(0, "arrival-action").options].map((option) => [option.value, option.textContent]);
 
-    expect(options).toEqual([["0", "通過（止まらない）"], ["1", "止まる"], ["2", "待つ"], ["3", "一時停止（再開まで）"]]);
+    expect(options).toEqual([["0", "通過（止まらない）"], ["1", "止まる"], ["2", "待つ"], ["3", "一時停止（再開まで）"], ["4", "手動区間（X で自動に戻る）"]]);
     expect(control<HTMLSelectElement>(0, "arrival-action").value).toBe("0");
   });
 
@@ -170,14 +170,27 @@ describe("一覧の各点の、到着時の行動", () => {
     expect(control(0, "waypoint-problem").textContent).toBe("");
   });
 
-  it("YAML から読んだ MANUAL の点は、選択肢に出して、送れない旨を出す（将来 lightnav が対応すれば選択肢に足せる）", () => {
+  it("YAML から読んだ MANUAL の点は、手動区間として選ばれ、送れない旨は出さない", () => {
     dispose = mountPanel(container, createContext());
     waypointStore.replaceAll([{ x: 1, y: 2, arrival_radius_m: 0, arrival_action: 4 }]);
 
     const select = control<HTMLSelectElement>(0, "arrival-action");
     expect(select.value).toBe("4");
     expect(select.selectedOptions[0]?.textContent).toContain("手動区間");
-    expect(control(0, "waypoint-problem").textContent).toContain("MANUAL");
+    expect([...select.options].filter((option) => option.value === "4")).toHaveLength(1);
+    expect(control(0, "waypoint-problem").textContent).toBe("");
+  });
+
+  it("手動区間を選ぶと arrival_action が 4 になり、待つ秒数は 0 に戻る", () => {
+    dispose = mountPanel(container, createContext());
+    waypointStore.replaceAll([{ x: 1, y: 2, arrival_radius_m: 0, arrival_action: 2, wait_s: 5 }]);
+
+    const select = control<HTMLSelectElement>(0, "arrival-action");
+    select.value = "4";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+
+    expect(waypointStore.get()[0]).toMatchObject({ arrival_action: 4, wait_s: 0 });
+    expect(control(0, "waypoint-problem").textContent).toBe("");
   });
 });
 

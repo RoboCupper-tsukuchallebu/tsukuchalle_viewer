@@ -20,11 +20,12 @@ describe("behaviorOf", () => {
 });
 
 describe("findWaypointProblem（lightnav の find_waypoint_problem と同じ検査）", () => {
-  it("既定の点と、4 つの行動（MANUAL を除く）の点は問題なし", () => {
+  it("既定の点と、5 つの行動の点は問題なし", () => {
     expect(findWaypointProblem(plain)).toBeUndefined();
     expect(findWaypointProblem({ ...plain, arrival_action: arrivalAction.stop })).toBeUndefined();
     expect(findWaypointProblem({ ...plain, arrival_action: arrivalAction.wait, wait_s: 5 })).toBeUndefined();
     expect(findWaypointProblem({ ...plain, arrival_action: arrivalAction.pause })).toBeUndefined();
+    expect(findWaypointProblem({ ...plain, arrival_action: arrivalAction.manual })).toBeUndefined();
     expect(findWaypointProblem({ ...plain, arrival_action: arrivalAction.stop, align_heading: true, heading_rad: 1.5 })).toBeUndefined();
   });
 
@@ -58,19 +59,19 @@ describe("findWaypointProblem（lightnav の find_waypoint_problem と同じ検�
 });
 
 describe("findUnsupportedFeature（lightnav の find_unsupported_feature と同じ）", () => {
-  it("profile・MANUAL は、lightnav がまだ受け付けないので断る", () => {
+  it("profile は、lightnav がまだ受け付けないので断る（MANUAL の点でも）", () => {
     expect(findUnsupportedFeature({ ...plain, profile: "narrow" })).toMatch(/profile/);
-    expect(findUnsupportedFeature({ ...plain, arrival_action: arrivalAction.manual })).toMatch(/MANUAL/);
+    expect(findUnsupportedFeature({ ...plain, arrival_action: arrivalAction.manual, profile: "narrow" })).toMatch(/profile/);
   });
 
-  it("通過・止まる・待つ・一時停止は受け付ける", () => {
-    for (const action of [arrivalAction.pass, arrivalAction.stop, arrivalAction.wait, arrivalAction.pause]) {
+  it("通過・止まる・待つ・一時停止・手動区間は受け付ける（MANUAL は lightnav の PR #135 のあと）", () => {
+    for (const action of [arrivalAction.pass, arrivalAction.stop, arrivalAction.wait, arrivalAction.pause, arrivalAction.manual]) {
       expect(findUnsupportedFeature({ ...plain, arrival_action: action })).toBeUndefined();
     }
   });
 
   it("向き合わせは、止まる行動と組み合わせれば受け付ける（lightnav の PR #132 のあと）", () => {
-    for (const action of [arrivalAction.stop, arrivalAction.wait, arrivalAction.pause]) {
+    for (const action of [arrivalAction.stop, arrivalAction.wait, arrivalAction.pause, arrivalAction.manual]) {
       expect(findUnsupportedFeature({ ...plain, arrival_action: action, align_heading: true, heading_rad: 1 }), String(action)).toBeUndefined();
     }
   });

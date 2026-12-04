@@ -9,15 +9,15 @@ const knownArrivalActions: readonly number[] = Object.values(arrivalAction);
 /** ARRIVAL_WAIT の待ち秒数の上限（lightnav の MAX_WAIT_S）。 */
 export const maximumWaitSeconds = 600;
 
-/** 画面に出す名前。MANUAL は lightnav がまだ拒否するので、選択肢には出さない（YAML から読んだ点の表示にだけ使う）。 */
+/** 画面に出す名前。手動区間（MANUAL）は lightnav の PR #135 で対応した。止まったあとはパッドの X（またはビューアのボタン）で次の点へ戻る。 */
 export const arrivalActionLabels: Readonly<Record<number, string>> = {
   [arrivalAction.pass]: "通過（止まらない）",
   [arrivalAction.stop]: "止まる",
   [arrivalAction.wait]: "待つ",
   [arrivalAction.pause]: "一時停止（再開まで）",
-  [arrivalAction.manual]: "手動区間（未対応）",
+  [arrivalAction.manual]: "手動区間（X で自動に戻る）",
 };
-export const selectableArrivalActions: readonly number[] = [arrivalAction.pass, arrivalAction.stop, arrivalAction.wait, arrivalAction.pause];
+export const selectableArrivalActions: readonly number[] = [arrivalAction.pass, arrivalAction.stop, arrivalAction.wait, arrivalAction.pause, arrivalAction.manual];
 
 export type WaypointBehavior = {
   profile: string;
@@ -48,7 +48,7 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
-/** 契約違反の理由。無ければ undefined（find_waypoint_problem）。MANUAL と profile は契約として正しいので、ここでは通す。 */
+/** 契約違反の理由。無ければ undefined（find_waypoint_problem）。profile は契約として正しいので、ここでは通す。 */
 export function findWaypointProblem(point: Waypoint): string | undefined {
   const behavior = behaviorOf(point);
   if (!isFiniteNumber(point.x) || !isFiniteNumber(point.y)) return "x と y は有限でなければなりません";
@@ -66,13 +66,12 @@ export function findWaypointProblem(point: Waypoint): string | undefined {
 
 /**
  * 契約としては正しいが、今の lightnav がまだ実行できない指定の理由（find_unsupported_feature）。
- * 向き合わせ（align_heading）は lightnav の PR #132 で対応済みなので、ここには無い。
- * lightnav が profile・MANUAL に対応したら、ここを外す（lightnav の mission_logic.py と同時に直す）。
+ * 向き合わせ（align_heading）は lightnav の PR #132、手動区間（MANUAL）は PR #135 で対応済みなので、ここには無い。
+ * lightnav が profile に対応したら、ここを外す（lightnav の mission_logic.py と同時に直す）。
  */
 export function findUnsupportedFeature(point: Waypoint): string | undefined {
   const behavior = behaviorOf(point);
   if (behavior.profile !== "") return `profile ${JSON.stringify(behavior.profile)} は未対応です（lightnav の Issue #108 の PR 2 で対応）`;
-  if (behavior.arrival_action === arrivalAction.manual) return "ARRIVAL_MANUAL（手動区間）は未対応です（lightnav の Issue #108 の PR 3 で対応）";
   return undefined;
 }
 

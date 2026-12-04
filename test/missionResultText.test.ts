@@ -18,6 +18,7 @@ describe("feedback の state の説明（Issue #108）", () => {
     expect(textOf("WAITING")).toMatch(/^状態: WAITING（到着した点で待機中）、/);
     expect(textOf("ALIGNING")).toMatch(/^状態: ALIGNING（到着した点で向きを合わせています）、/);
     expect(textOf("PAUSED")).toMatch(/^状態: PAUSED（一時停止中）、/);
+    expect(textOf("MANUAL")).toMatch(/^状態: MANUAL（手動区間。パッドの X で自動に戻ります）、/);
   });
 
   it("ほかの state と知らない state は、そのまま出す", () => {

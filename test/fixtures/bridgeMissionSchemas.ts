@@ -1,6 +1,6 @@
 // foxglove_bridge（ROS 2 Jazzy、foxglove-sdk の ros-v3.6.0）が FollowWaypoints の内部サービスと
 // feedback トピックに広告するスキーマの文字列。ros/src/foxglove_bridge/src/message_definition_cache.cpp の
-// get_full_text を手でなぞって作った。Waypoint は lightweight-nav-stack の develop（c200e97、Issue #108 の PR #132 のあと）の Waypoint.msg と FollowWaypoints.action の中身そのまま。
+// get_full_text を手でなぞって作った。Waypoint は lightweight-nav-stack の develop（a6078ea、Issue #108 の PR #135 のあと）の Waypoint.msg と FollowWaypoints.action の中身そのまま。
 // - action の Goal・Result・Feedback は入れ子にならず、goal_id や status の後ろにそのまま並ぶ
 //   （"unique_identifier_msgs/UUID goal_id\n" + goalDef など）。`goal` や `result` という欄は無い。
 // - .action から取った部分は各行の前後の空白が削られ、.msg から取った部分はファイルの中身そのまま。
@@ -28,7 +28,7 @@ uint8 ARRIVAL_PASS=0            # 通過: 止まらず、減速もしないで�
 uint8 ARRIVAL_STOP=1            # 止まる: 速度 0 で到着とし、すぐ次へ
 uint8 ARRIVAL_WAIT=2            # 待機: 止まって wait_s 秒待ってから次へ
 uint8 ARRIVAL_PAUSE=3           # 一時停止: 止まって PAUSED。resume で次へ
-uint8 ARRIVAL_MANUAL=4          # 手動区間: 未対応で、送信時に拒否する（PR 3 で対応）
+uint8 ARRIVAL_MANUAL=4          # 手動区間: 止まって MANUAL（経路を出さず、パッドの手動に任せる）。resume_manual で今の位置から次の点へ。最後の点なら完了
 uint8 arrival_action            # 着いたときの行動。未知の値は送信時に拒否する
 
 float32 wait_s                  # ARRIVAL_WAIT の待ち秒数。0 以上 600 以下
@@ -62,7 +62,7 @@ export const bridgeGetResultRequestSchema = "unique_identifier_msgs/UUID goal_id
 export const bridgeGetResultResponseSchema = "int8 status\nbool success\nstring message\nuint32 reached_count";
 
 export const bridgeFeedbackMessageSchema = `unique_identifier_msgs/UUID goal_id
-string state                     # IDLE / PLANNING / FOLLOWING / PAUSED / ALIGNING（向き合わせ中）/ WAITING（待機中）
+string state                     # IDLE / PLANNING / FOLLOWING / PAUSED / ALIGNING（向き合わせ中）/ WAITING（待機中）/ MANUAL（手動区間）
 uint32 current_waypoint_index
 float32 distance_to_waypoint_m
 uint32 path_id
