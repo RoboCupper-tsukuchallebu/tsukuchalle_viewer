@@ -3,11 +3,27 @@ import type { Waypoint } from "../control/missionClient.ts";
 type WaypointBehaviorPatch = Partial<Pick<Waypoint, "arrival_action" | "wait_s" | "align_heading" | "heading_rad">>;
 
 let points: Waypoint[] = [];
+/**
+ * 走り始める点の番号（0 始まり。FollowWaypoints の start_index）。既定は 0（最初の点から）。
+ * 一覧を変えても同じ点を指すようについていく（前の点を消す・並べ替え）。その点を消したときと、丸ごと置き換えたときは 0 に戻る。
+ */
+let startIndex = 0;
 const listeners = new Set<() => void>();
 
-function update(next: Waypoint[]): void {
+function isValidStartIndex(index: number, count: number): boolean {
+  return Number.isInteger(index) && index >= 0 && index < Math.max(count, 1);
+}
+
+function update(next: Waypoint[], nextStartIndex = startIndex): void {
   points = next;
+  startIndex = isValidStartIndex(nextStartIndex, next.length) ? nextStartIndex : 0;
   listeners.forEach((listener) => { listener(); });
+}
+
+/** 前の点を消したら 1 つ前へ、その点を消したら 0 へ。 */
+function startIndexAfterRemoval(removedIndex: number): number {
+  if (removedIndex < startIndex) return startIndex - 1;
+  return removedIndex === startIndex ? 0 : startIndex;
 }
 
 export const waypointStore = {
@@ -16,13 +32,17 @@ export const waypointStore = {
     update([...points, { x, y, arrival_radius_m: 0 }]);
   },
   remove: (index: number): void => {
-    update(points.filter((_, pointIndex) => pointIndex !== index));
+    if (!points[index]) return;
+    update(points.filter((_, pointIndex) => pointIndex !== index), startIndexAfterRemoval(index));
   },
   move: (index: number, offset: number): void => {
     const target = index + offset;
     if (target < 0 || target >= points.length || !points[index]) return;
     const reordered = points.filter((_, pointIndex) => pointIndex !== index);
-    update([...reordered.slice(0, target), points[index], ...reordered.slice(target)]);
+    // 番号の並びを同じように並べ替えて、走り始める点がどこへ行ったかを求める。
+    const order = points.map((_, pointIndex) => pointIndex).filter((pointIndex) => pointIndex !== index);
+    const reorderedOrder = [...order.slice(0, target), index, ...order.slice(target)];
+    update([...reordered.slice(0, target), points[index], ...reordered.slice(target)], reorderedOrder.indexOf(startIndex));
   },
   /** 点の位置（map 座標）だけを変える。到達半径と順序はそのまま。 */
   setPosition: (index: number, x: number, y: number): void => {
@@ -42,9 +62,18 @@ export const waypointStore = {
     if ((behavior.wait_s !== undefined && !Number.isFinite(behavior.wait_s)) || (behavior.heading_rad !== undefined && !Number.isFinite(behavior.heading_rad))) return;
     update(points.map((point, pointIndex) => pointIndex === index ? { ...point, ...behavior } : point));
   },
-  /** 一覧を丸ごと置き換える。渡された配列と点は写して持つので、渡した側が後から書き換えても影響しない。 */
-  replaceAll: (next: readonly Waypoint[]): void => {
-    update(next.map((point) => ({ ...point })));
+  /**
+   * 一覧を丸ごと置き換える。渡された配列と点は写して持つので、渡した側が後から書き換えても影響しない。
+   * 走り始める点は nextStartIndex（範囲外なら 0）。省略すると 0。
+   */
+  replaceAll: (next: readonly Waypoint[], nextStartIndex = 0): void => {
+    update(next.map((point) => ({ ...point })), nextStartIndex);
+  },
+  startIndex: (): number => startIndex,
+  /** 走り始める点を選ぶ。範囲外・整数でない番号は受け付けない（何も変えない）。 */
+  setStartIndex: (index: number): void => {
+    if (points.length === 0 || !isValidStartIndex(index, points.length) || index === startIndex) return;
+    update(points, index);
   },
   subscribe: (listener: () => void): (() => void) => {
     listeners.add(listener);

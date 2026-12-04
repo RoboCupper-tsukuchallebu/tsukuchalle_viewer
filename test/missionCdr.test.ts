@@ -24,3 +24,16 @@ test("ROS で生成した停止、feedback、status の CDR", async () => {
   expect(createCdrDecoder(fixtures.feedbackSchema)(fixtures.feedbackBytes)).toMatchObject({ feedback: { state: "PAUSED", current_waypoint_index: 2, distance_to_waypoint_m: 1.5, path_id: 3, follow_state: 4, active_layer: 5, is_blocked: true, is_stuck: false, is_not_moving: true, localization_state: 255 } });
   expect(createCdrDecoder(fixtures.statusSchema)(fixtures.statusBytes)).toMatchObject({ status_list: [{ goal_info: { stamp: { sec: 1, nanosec: 2 } }, status: 2 }] });
 });
+
+test("start_index（uint32）は、要求の CDR に入り、読み戻しても同じ値になる", () => {
+  const defaults = { profile: "", arrival_action: 0, wait_s: 0, align_heading: false, heading_rad: 0 };
+  const goal = { goal_id: { uuid }, goal: { waypoints: [
+    { x: 1, y: 2, arrival_radius_m: 0, ...defaults },
+    { x: 3, y: 4, arrival_radius_m: 0, ...defaults },
+    { x: 5, y: 6, arrival_radius_m: 0, ...defaults },
+  ], start_index: 2 } };
+
+  const decoded = createCdrDecoder(goalSchema)(createCdrEncoder(goalSchema)(goal));
+
+  expect(decoded).toMatchObject({ goal: { start_index: 2 } });
+});

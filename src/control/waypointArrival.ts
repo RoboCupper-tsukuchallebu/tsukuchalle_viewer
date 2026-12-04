@@ -75,9 +75,15 @@ export function findUnsupportedFeature(point: Waypoint): string | undefined {
   return undefined;
 }
 
-/** goal を送らない理由（何番目の点かを含む）。送れるなら undefined。 */
-export function findGoalProblem(points: readonly Waypoint[]): string | undefined {
+/**
+ * goal を送らない理由（何番目の点かを含む）。送れるなら undefined。
+ * startIndex は走り始める点（0 始まり）。lightnav と同じく、飛ばす点も含めて全点を検査する。
+ */
+export function findGoalProblem(points: readonly Waypoint[], startIndex = 0): string | undefined {
   if (points.length === 0) return "waypoint が 1 点以上ありません";
+  if (!Number.isInteger(startIndex) || startIndex < 0 || startIndex >= points.length) {
+    return `走り始める点（${String(startIndex + 1)} 番目）が一覧（${String(points.length)} 点）の範囲外です`;
+  }
   for (const [index, point] of points.entries()) {
     const problem = findWaypointProblem(point) ?? findUnsupportedFeature(point);
     if (problem) return `${String(index + 1)} 番目: ${problem}`;
@@ -116,7 +122,7 @@ export function describeBehavior(point: Waypoint): string {
   return parts.join("、");
 }
 
-/** 確認の画面に出す、行動のある点の一覧（「2 番目: 一時停止（再開まで）」）。無ければ空。 */
-export function describeBehaviorLines(points: readonly Waypoint[]): string[] {
-  return points.flatMap((point, index) => isDefaultBehavior(point) ? [] : [`${String(index + 1)} 番目: ${describeBehavior(point)}`]);
+/** 確認の画面に出す、行動のある点の一覧（「2 番目: 一時停止（再開まで）」）。走り始める点より前（飛ばす点）は出さない。無ければ空。 */
+export function describeBehaviorLines(points: readonly Waypoint[], startIndex = 0): string[] {
+  return points.flatMap((point, index) => index < startIndex || isDefaultBehavior(point) ? [] : [`${String(index + 1)} 番目: ${describeBehavior(point)}`]);
 }

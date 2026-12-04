@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  arrivalAction, behaviorOf, describeFinalPassNotice, findGoalProblem, findUnsupportedFeature, findWaypointProblem, isDefaultBehavior, maximumWaitSeconds,
+  arrivalAction, behaviorOf, describeBehaviorLines, describeFinalPassNotice, findGoalProblem, findUnsupportedFeature, findWaypointProblem, isDefaultBehavior, maximumWaitSeconds,
 } from "../src/control/waypointArrival.ts";
 
 const plain = { x: 1, y: 2, arrival_radius_m: 0 };
@@ -88,6 +88,17 @@ describe("findGoalProblem", () => {
     expect(findGoalProblem([])).toMatch(/1 点以上/);
   });
 
+  it("走り始める点（0 始まり）が範囲外なら問題（lightnav の start_index >= len と同じ）。範囲内なら undefined", () => {
+    expect(findGoalProblem([plain, plain], 1)).toBeUndefined();
+    expect(findGoalProblem([plain, plain], 2)).toMatch(/走り始める点.*3 番目.*2 点/);
+    expect(findGoalProblem([plain, plain], -1)).toMatch(/走り始める点/);
+    expect(findGoalProblem([plain, plain], 0.5)).toMatch(/走り始める点/);
+  });
+
+  it("飛ばす点（走り始める点より前）も検査する（lightnav は全点を検査して断る）", () => {
+    expect(findGoalProblem([{ ...plain, arrival_action: arrivalAction.wait, wait_s: 601 }, plain], 1)).toMatch(/^1 番目: .*wait_s/);
+  });
+
   it("止まる行動と組み合わせた向き合わせの点は送れる", () => {
     expect(findGoalProblem([{ ...plain, arrival_action: arrivalAction.stop, align_heading: true, heading_rad: 0 }, plain])).toBeUndefined();
     expect(findGoalProblem([plain, { ...plain, arrival_action: arrivalAction.pause, align_heading: true, heading_rad: -1.5 }])).toBeUndefined();
@@ -112,5 +123,14 @@ describe("describeFinalPassNotice", () => {
   it("最後の点が通過以外、または点が無いときは出さない", () => {
     expect(describeFinalPassNotice([plain, { ...plain, arrival_action: arrivalAction.stop }])).toBeUndefined();
     expect(describeFinalPassNotice([])).toBeUndefined();
+  });
+});
+
+describe("describeBehaviorLines", () => {
+  it("走り始める点より前（飛ばす点）の行動は出さない。番号は一覧の番号のまま", () => {
+    const points = [{ ...plain, arrival_action: arrivalAction.stop }, plain, { ...plain, arrival_action: arrivalAction.pause }];
+
+    expect(describeBehaviorLines(points)).toHaveLength(2);
+    expect(describeBehaviorLines(points, 1)).toEqual([expect.stringMatching(/^3 番目: /) as unknown]);
   });
 });

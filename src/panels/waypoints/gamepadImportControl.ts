@@ -1,10 +1,13 @@
 // Waypoints パネルの「ゲームパッドの点を取り込む」。3D と共有する取得元（gamepadWaypointSource）から読む
-// （3D パネルが開いていなくても、取得元が閲覧用の接続で購読する）。書き込み用の接続は使わず、取り込みは一覧を置き換えるだけで送信しない。
+// （3D パネルが開いていなくても、取得元が閲覧用の接続で購読する）。書き込み用の接続は使わず、
+// 取り込みは「読み込み方」（置き換え・後ろに足す・前に足す。Issue #45）に従って一覧に入れるだけで、送信しない。
 import { requestConfirmation } from "../../control/confirmDialog.ts";
 import { acquireGamepadWaypointSource } from "../../control/gamepadWaypointSource.ts";
 import type { PanelContext } from "../../layout/panelContext.ts";
 import { waypointStore } from "../../store/waypointStore.ts";
 import { describeReceived, evaluateGamepadSnapshot } from "./gamepadImport.ts";
+import type { ImportModeControl } from "./importModeControl.ts";
+import { describeImportConfirmation, importModeLabels, planImport } from "./waypointMerge.ts";
 
 /** 「○秒前」の表示を進める間隔。 */
 const clockRefreshIntervalMs = 1000;
@@ -17,7 +20,7 @@ export type GamepadImportControl = {
   dispose: () => void;
 };
 
-export function createGamepadImportControl(context: PanelContext): GamepadImportControl {
+export function createGamepadImportControl(context: PanelContext, importMode: ImportModeControl): GamepadImportControl {
   const element = document.createElement("div");
   const button = document.createElement("button");
   button.type = "button";
@@ -49,28 +52,36 @@ export function createGamepadImportControl(context: PanelContext): GamepadImport
       render();
       return;
     }
-    const currentCount = waypointStore.get().length;
-    if (currentCount > 0) {
+    const mode = importMode.mode();
+    const current = waypointStore.get();
+    const currentStartIndex = waypointStore.startIndex();
+    const plan = planImport(current, currentStartIndex, evaluation.points, mode);
+    if (current.length > 0) {
+      const request = describeImportConfirmation({
+        title: "ゲームパッドの点の取り込み", sourcePhrase: "ゲームパッドの", current, currentStartIndex, incomingCount: evaluation.points.length, mode, plan,
+      });
       const isConfirmed = await requestConfirmation({
-        title: "ゲームパッドの点の取り込み",
-        lines: [
-          `今の一覧の ${currentCount} 点を、ゲームパッドの ${evaluation.points.length} 点で置き換えます（追記ではありません）。`,
-          "到達半径はすべて 0（mission の既定）になります。送信はしません。",
-        ],
-        warnings: [mappingNoticeText],
-        confirmLabel: "置き換える",
+        ...request,
+        lines: [...request.lines, "取り込む点の到達半径はすべて 0（mission の既定）になります。"],
+        warnings: [mappingNoticeText, ...(request.warnings ?? [])],
       });
       if (!isConfirmed || isDisposed) return;
-      // 確認している間に、点が変わった・サービスが止まったときは、確認した内容と違うので取り込まない。
+      // 確認している間に、点が変わった・サービスが止まった・一覧が変わったときは、確認した内容と違うので取り込まない。
       const afterConfirmation = evaluateGamepadSnapshot(source.snapshot());
       if (!afterConfirmation.isReady || JSON.stringify(afterConfirmation.points) !== JSON.stringify(evaluation.points)) {
         importedMessage = "確認している間に点が変わった（またはサービスが止まった）ため、取り込みませんでした。";
         render();
         return;
       }
+      if (waypointStore.get() !== current || waypointStore.startIndex() !== currentStartIndex) {
+        importedMessage = "確認している間に一覧が変わったため、取り込みませんでした。";
+        render();
+        return;
+      }
     }
-    importedMessage = `ゲームパッドの ${evaluation.points.length} 点を取り込みました。送信はしていません。`;
-    waypointStore.replaceAll(evaluation.points);
+    const howText = current.length === 0 || mode === "replace" ? "" : `（${importModeLabels[mode]}。合わせて ${String(plan.points.length)} 点）`;
+    importedMessage = `ゲームパッドの ${String(evaluation.points.length)} 点を取り込みました${howText}。送信はしていません。`;
+    waypointStore.replaceAll(plan.points, plan.startIndex);
     render();
   }
 
