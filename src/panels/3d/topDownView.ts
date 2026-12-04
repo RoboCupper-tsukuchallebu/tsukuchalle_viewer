@@ -52,12 +52,26 @@ export function withPointSizesInPixels(root: Object3D, pixelsPerMeterValue: numb
   }
 }
 
+/** 上から見る表示（正射影）の左ドラッグと 1 本指は、平行移動。 */
 const panGestures = { left: MOUSE.PAN, one: TOUCH.PAN } as const;
 
 /**
+ * 3D（透視）の操作の割り当て。
+ * - 普通: 左ドラッグ・1 本指で回転、右ドラッグで平行移動（OrbitControls の既定）。
+ * - 左ドラッグと 1 本指を別の用途（初期位置を置く・点を動かす）に譲る間: 左と 1 本指を外し、右ドラッグを回転にする。
+ *   OrbitControls は、回転に割り当てたドラッグで Shift・Ctrl・Meta を押していると平行移動にするので、Shift+右ドラッグが平行移動になる。
+ *   ホイール（と中ボタン）の拡大縮小、2 本指の拡大と移動は、どちらでも使える。
+ */
+const perspectiveGestures = {
+  normal: { left: MOUSE.ROTATE, right: MOUSE.PAN, one: TOUCH.ROTATE },
+  primaryYielded: { left: null, right: MOUSE.ROTATE, one: null },
+} as const;
+
+/**
  * 3D（透視）と上から見る表示（正射影）の 2 つのカメラと操作。
- * pointerControls.enabled は、初期位置のモードや点のドラッグが「カメラを止める」ための窓口。
- * 透視では操作ごと止め、上から見る間は左ドラッグと 1 本指だけ外す（ホイール・右ドラッグ・2 本指で拡大と移動はできる）。
+ * pointerControls.enabled は、初期位置のモードや点のドラッグが「左ドラッグと 1 本指をカメラから外す」ための窓口。
+ * 外している間も、視点は動かせる。上から見る表示は、ホイールで拡大縮小、右ドラッグで平行移動、2 本指で拡大と移動。
+ * 3D は、ホイールで拡大縮小、右ドラッグで回転、Shift+右ドラッグで平行移動、2 本指で拡大と移動。
  */
 export function createViewCameras(perspective: PerspectiveCamera, domElement: HTMLElement) {
   const perspectiveControls = new OrbitControls(perspective, domElement);
@@ -78,7 +92,11 @@ export function createViewCameras(perspective: PerspectiveCamera, domElement: HT
   let halfHeight: number = topDownSettings.minimumHalfHeightMeters;
 
   const applyEnabled = () => {
-    perspectiveControls.enabled = !isTopDown && isPointerEnabled;
+    const perspectiveMapping = isPointerEnabled ? perspectiveGestures.normal : perspectiveGestures.primaryYielded;
+    perspectiveControls.enabled = !isTopDown;
+    perspectiveControls.mouseButtons.LEFT = perspectiveMapping.left;
+    perspectiveControls.mouseButtons.RIGHT = perspectiveMapping.right;
+    perspectiveControls.touches.ONE = perspectiveMapping.one;
     orthographicControls.enabled = isTopDown;
     orthographicControls.mouseButtons.LEFT = isPointerEnabled ? panGestures.left : null;
     orthographicControls.touches.ONE = isPointerEnabled ? panGestures.one : null;

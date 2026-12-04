@@ -94,12 +94,45 @@ describe("上から見る表示の切り替え", () => {
     expect(cameras.orthographicControls.touches.ONE).toBe(TOUCH.PAN);
   });
 
-  test("透視のときにカメラを止めると、今までどおり操作ごと止まる", () => {
+  test("透視のときにカメラを止める（初期位置・点のドラッグ）と、左ドラッグと 1 本指だけ外し、右ドラッグを回転にして、ホイール・2 本指は残す", () => {
+    const perspectiveControls = cameras.perspectiveControls;
+
     cameras.pointerControls.enabled = false;
 
-    expect(cameras.perspectiveControls.enabled).toBe(false);
+    expect(perspectiveControls.enabled).toBe(true);
+    expect(perspectiveControls.mouseButtons.LEFT).toBeNull();
+    expect(perspectiveControls.mouseButtons.RIGHT).toBe(MOUSE.ROTATE);
+    expect(perspectiveControls.mouseButtons.MIDDLE).toBe(MOUSE.DOLLY);
+    expect(perspectiveControls.touches.ONE).toBeNull();
+    expect(perspectiveControls.touches.TWO).toBe(TOUCH.DOLLY_PAN);
+    expect(perspectiveControls.enableZoom).toBe(true);
+    expect(perspectiveControls.enableRotate).toBe(true);
+    expect(perspectiveControls.enablePan).toBe(true);
+
     cameras.pointerControls.enabled = true;
+
+    expect(perspectiveControls.enabled).toBe(true);
+    expect(perspectiveControls.mouseButtons.LEFT).toBe(MOUSE.ROTATE);
+    expect(perspectiveControls.mouseButtons.RIGHT).toBe(MOUSE.PAN);
+    expect(perspectiveControls.touches.ONE).toBe(TOUCH.ROTATE);
+    expect(perspectiveControls.touches.TWO).toBe(TOUCH.DOLLY_PAN);
+  });
+
+  test("カメラを止めたまま上から見る表示に出入りしても、3D の左ドラッグと 1 本指は外れたまま、上から見る間は 3D の操作が止まる", () => {
+    cameras.pointerControls.enabled = false;
+
+    cameras.setTopDown(true);
+    expect(cameras.perspectiveControls.enabled).toBe(false);
+    expect(cameras.orthographicControls.enabled).toBe(true);
+    expect(cameras.orthographicControls.mouseButtons.LEFT).toBeNull();
+    expect(cameras.orthographicControls.mouseButtons.RIGHT).toBe(MOUSE.PAN);
+
+    cameras.setTopDown(false);
     expect(cameras.perspectiveControls.enabled).toBe(true);
+    expect(cameras.orthographicControls.enabled).toBe(false);
+    expect(cameras.perspectiveControls.mouseButtons.LEFT).toBeNull();
+    expect(cameras.perspectiveControls.mouseButtons.RIGHT).toBe(MOUSE.ROTATE);
+    expect(cameras.perspectiveControls.touches.ONE).toBeNull();
   });
 
   test("戻すと透視のカメラになり、上から見る間に動かした分だけ 3D の視点も動く", () => {
