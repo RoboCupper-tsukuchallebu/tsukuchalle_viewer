@@ -1,9 +1,11 @@
 // Waypoints パネルの「YAML を読み込む」。ブラウザのファイルと、ロボット PC の data/waypoints（service-manager の読み取り専用 API）から、
-// 同じ検査（parseWaypointsYaml）を通して一覧を**置き換える**。追記はしない。取り込みは一覧を置き換えるだけで、mission には送らない。
+// 同じ検査（parseWaypointsYaml）を通して、「読み込み方」（置き換え・後ろに足す・前に足す。Issue #45）に従って一覧に入れる。mission には送らない。
 import { requestConfirmation } from "../../control/confirmDialog.ts";
 import { listRobotWaypointFiles, readRobotWaypointFile, type RobotWaypointFile } from "../../control/robotWaypointFilesClient.ts";
 import { findGoalProblem } from "../../control/waypointArrival.ts";
 import { waypointStore } from "../../store/waypointStore.ts";
+import type { ImportModeControl } from "./importModeControl.ts";
+import { describeImportConfirmation, importModeLabels, planImport } from "./waypointMerge.ts";
 import { parseWaypointsYaml } from "./waypointYaml.ts";
 
 export type WaypointImportControl = {
@@ -15,7 +17,7 @@ function describeFile(file: RobotWaypointFile): string {
   return `${file.name}（${String(file.sizeBytes)} バイト、${file.modifiedAt}）`;
 }
 
-export function createWaypointImportControl(): WaypointImportControl {
+export function createWaypointImportControl(importMode: ImportModeControl): WaypointImportControl {
   const element = document.createElement("div");
   let isDisposed = false;
 
@@ -49,7 +51,7 @@ export function createWaypointImportControl(): WaypointImportControl {
   robotHint.textContent = "ロボットの一覧は、ロボット PC の lightnav の data/waypoints（gamepad_*.yaml など）です。読むだけで、書き換えません。";
   element.append(fileLabel, robotLabel, refreshButton, robotImportButton, robotHint, message);
 
-  /** 検査して、一覧を置き換える。一覧に点があれば、置き換える前に確認する。送信はしない。 */
+  /** 検査して、読み込み方に従って一覧に入れる。一覧に点があれば、入れる前に確認する。送信はしない。 */
   async function importText(sourceName: string, text: string): Promise<void> {
     const result = parseWaypointsYaml(text);
     if (!result.isValid) {
@@ -57,31 +59,29 @@ export function createWaypointImportControl(): WaypointImportControl {
       return;
     }
     const incoming = result.points;
-    const before = JSON.stringify(waypointStore.get());
-    const currentCount = waypointStore.get().length;
-    if (currentCount > 0) {
-      const isConfirmed = await requestConfirmation({
-        title: "waypoint の読み込み",
-        lines: [
-          `今の一覧の ${String(currentCount)} 点を、${sourceName} の ${String(incoming.length)} 点で置き換えます（追記ではありません）。`,
-          "送信はしません。",
-        ],
-        confirmLabel: "置き換える",
-      });
+    const mode = importMode.mode();
+    const current = waypointStore.get();
+    const currentStart = { index: waypointStore.startIndex(), isChosen: waypointStore.isStartChosen() };
+    const plan = planImport(current, currentStart, incoming, mode);
+    if (current.length > 0) {
+      const isConfirmed = await requestConfirmation(describeImportConfirmation({
+        title: "waypoint の読み込み", sourcePhrase: `${sourceName} の`, current, currentStart, incomingCount: incoming.length, mode, plan,
+      }));
       if (isDisposed) return;
       if (!isConfirmed) {
         message.textContent = `取り込みを取り消しました（${sourceName}）。一覧は変えていません。`;
         return;
       }
-      // 確認している間に一覧が変わったときは、確認した内容と違うので取り込まない。
-      if (JSON.stringify(waypointStore.get()) !== before) {
+      // 確認している間に一覧（走り始める点を含む）が変わったときは、確認した内容と違うので取り込まない。
+      if (waypointStore.get() !== current || waypointStore.startIndex() !== currentStart.index || waypointStore.isStartChosen() !== currentStart.isChosen) {
         message.textContent = "確認している間に一覧が変わったため、取り込みませんでした。";
         return;
       }
     }
-    waypointStore.replaceAll(incoming);
-    const sendProblem = findGoalProblem(incoming);
-    message.textContent = `${sourceName} の ${String(incoming.length)} 点を取り込みました。送信はしていません。${sendProblem === undefined ? "" : `この一覧は今のままでは送れません: ${sendProblem}`}`;
+    waypointStore.replaceAll(plan.points, plan.startIndex, plan.isStartChosen);
+    const sendProblem = findGoalProblem(plan.points, plan.startIndex);
+    const howText = current.length === 0 || mode === "replace" ? "" : `（${importModeLabels[mode]}。合わせて ${String(plan.points.length)} 点）`;
+    message.textContent = `${sourceName} の ${String(incoming.length)} 点を取り込みました${howText}。送信はしていません。${sendProblem === undefined ? "" : `この一覧は今のままでは送れません: ${sendProblem}`}`;
   }
 
   fileInput.addEventListener("change", () => {

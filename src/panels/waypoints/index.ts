@@ -1,15 +1,15 @@
 import { ArrowHelper, BufferGeometry, Float32BufferAttribute, Group, Line, LineBasicMaterial, Mesh, MeshBasicMaterial, SphereGeometry, Sprite, Vector3 } from "three";
-import { staleThresholdMs, topicNames } from "../../config.ts";
-import { requestConfirmation } from "../../control/confirmDialog.ts";
 import { actionRoot, createGoal, MissionClient, record, type Waypoint } from "../../control/missionClient.ts";
 import { createManualResumeControl } from "../../control/manualResume.ts";
-import { missionFeedback, missionResultText, missionFeedbackText, missionStatusText } from "../../control/missionResultText.ts";
+import { missionResultText, missionFeedbackText, missionStatusText } from "../../control/missionResultText.ts";
 import type { MountPanel, PanelContext } from "../../layout/panelContext.ts";
 import { waypointStore } from "../../store/waypointStore.ts";
 import { createGamepadImportControl } from "./gamepadImportControl.ts";
-import { describeChangesFromSent } from "./sentChanges.ts";
+import { createImportModeControl } from "./importModeControl.ts";
+import { confirmMissionSend } from "./missionConfirmation.ts";
+import { createStartWaypointControl } from "./startWaypointControl.ts";
 import {
-  arrivalAction, arrivalActionLabels, behaviorKey, behaviorOf, describeBehaviorLines, describeFinalPassNotice, findGoalProblem, findUnsupportedFeature, findWaypointProblem,
+  arrivalAction, arrivalActionLabels, behaviorKey, behaviorOf, findGoalProblem, findUnsupportedFeature, findWaypointProblem,
   maximumWaitSeconds, selectableArrivalActions,
 } from "../../control/waypointArrival.ts";
 import { createNumberSprite, disposeNumberSprite } from "../3d/numberSprite.ts";
@@ -36,15 +36,18 @@ let latestGoalId: Uint8Array | undefined;
 const resultListeners = new Set<(message: string) => void>();
 /** 最後に mission へ受理された waypoint。一覧がこれと違えば、送り直すまで mission に反映されていない。 */
 let sentPoints: readonly Waypoint[] | undefined;
+/** 最後に mission へ受理された走り始める点（0 始まり）。走り始める点だけを変えても、送り直すまで反映されない。 */
+let sentStartIndex: number | undefined;
 const sentListeners = new Set<() => void>();
-const unsentChangeNotice = "送信済みの mission には反映されていません。変えた waypoint は「mission に送信」で送り直したときに反映されます。";
+const unsentChangeNotice = "送信済みの mission には反映されていません。変えた waypoint（走り始める点を含む）は「mission に送信」で送り直したときに反映されます。";
 
 function snapshotOf(points: readonly Waypoint[]): string {
   return JSON.stringify(points.map((point) => [point.x, point.y, point.arrival_radius_m, behaviorKey(point)]));
 }
 
 function hasUnsentChange(): boolean {
-  return sentPoints !== undefined && snapshotOf(sentPoints) !== snapshotOf(waypointStore.get());
+  if (sentPoints === undefined) return false;
+  return snapshotOf(sentPoints) !== snapshotOf(waypointStore.get()) || sentStartIndex !== waypointStore.startIndex();
 }
 
 function setMissionResult(message: string): void {
@@ -230,49 +233,25 @@ function renderOverlay(overlay: Group, points: readonly Waypoint[]): number {
   return height;
 }
 
-function confirmation(goal: ReturnType<typeof createGoal>, current: readonly Waypoint[], context: PanelContext) {
-  const points = goal.goal.waypoints;
-  const first = points[0];
-  const last = points.at(-1);
-  if (!first || !last) return Promise.resolve(false);
-  const pose = getRobotPoseInMap();
-  const localization = record(context.topicStore.get(topicNames.localizationStatus)?.value)["state"];
-  const currentIndex = missionFeedback(context.topicStore.get(`${actionRoot}/feedback`)?.value)["current_waypoint_index"];
-  const currentText = typeof currentIndex === "number" ? `（現在 ${currentIndex + 1} 番目）` : "";
-  const warnings = [`実行中の mission ${currentText}は打ち切られ、新しい goal に置き換えられます（preempt）。`];
-  const localizationAge = context.topicStore.ageMs(topicNames.localizationStatus);
-  if (localization !== 1 || localizationAge === undefined || localizationAge > staleThresholdMs.status) {
-    warnings.push("自己位置が TRACKING ではないか、情報が古くなっています。");
-  }
-  return requestConfirmation({ title: "waypoint の送信", lines: [
-    `${points.length} 件、map 座標`,
-    `最初: ${first.x.toFixed(2)}, ${first.y.toFixed(2)} / 最後: ${last.x.toFixed(2)}, ${last.y.toFixed(2)}`,
-    `自己位置: ${localization === 1 ? "TRACKING" : "TRACKING 以外または不明"}`,
-    `最初までの距離: ${pose.isAvailable ? `${Math.hypot(first.x - pose.x, first.y - pose.y).toFixed(2)} m` : `不明（${pose.reason}）`}`,
-    ...describeBehaviorLines(points),
-    ...[describeFinalPassNotice(points)].filter((notice) => notice !== undefined),
-    ...describeChangesFromSent(sentPoints, current),
-  ], warnings, confirmLabel: "送信" });
-}
-
 async function sendMission(client: MissionClient, context: PanelContext): Promise<void> {
   const canSend = () => context.writeGate.isEnabled && context.connections.writing?.state === "connected";
   if (!canSend()) return;
   let goal: ReturnType<typeof createGoal>;
   const createdFrom = waypointStore.get();
+  const startIndex = waypointStore.startIndex();
   // lightnav が拒否する goal は、確認の画面も出さず、送らずに理由を出す（createGoal も同じ検査で断る）。
-  const problem = findGoalProblem(createdFrom);
+  const problem = findGoalProblem(createdFrom, startIndex);
   if (problem !== undefined) {
     setMissionResult(`送っていません: ${problem}`);
     return;
   }
   try {
-    goal = createGoal(createdFrom);
+    goal = createGoal(createdFrom, startIndex);
   } catch (error) {
     setMissionResult(String(error));
     return;
   }
-  if (!await confirmation(goal, createdFrom, context) || !canSend()) return;
+  if (!await confirmMissionSend(goal, createdFrom, sentPoints === undefined ? undefined : { points: sentPoints, startIndex: sentStartIndex ?? 0 }, context) || !canSend()) return;
   latestGoalId = goal.goal_id.uuid.slice();
   try {
     const response = record(await client.sendGoal(goal));
@@ -282,6 +261,7 @@ async function sendMission(client: MissionClient, context: PanelContext): Promis
       return;
     }
     sentPoints = createdFrom;
+    sentStartIndex = startIndex;
     sentListeners.forEach((listener) => { listener(); });
     setMissionResult("goal を受理しました。結果を待っています");
     const result = record(await client.getResult(goal.goal_id));
@@ -296,9 +276,11 @@ export const mountPanel: MountPanel = (container, context) => {
   heading.textContent = "Waypoints";
   const hint = document.createElement("p");
   hint.textContent = "3D の地面をクリックして配置します（map 座標）。橙色の点をドラッグすると動かせます。x・y は一覧の数値でも直せます。";
-  const gamepadImport = createGamepadImportControl(context);
+  const importMode = createImportModeControl();
+  const gamepadImport = createGamepadImportControl(context, importMode);
   const fileControl = createWaypointFileControl();
-  const importControl = createWaypointImportControl();
+  const importControl = createWaypointImportControl(importMode);
+  const startControl = createStartWaypointControl();
   const list = document.createElement("ol");
   list.classList.add("waypoint-list");
   const unsentNotice = document.createElement("p");
@@ -318,7 +300,7 @@ export const mountPanel: MountPanel = (container, context) => {
   if (previousFeedback) feedback.textContent = missionFeedbackText(previousFeedback.value);
   if (previousStatus) status.textContent = missionStatusText(previousStatus.value);
   const manualResume = createManualResumeControl(context);
-  container.append(heading, hint, gamepadImport.element, fileControl.element, importControl.element, list, unsentNotice, send, result, feedback, manualResume.element, status);
+  container.append(heading, hint, importMode.element, gamepadImport.element, fileControl.element, importControl.element, list, unsentNotice, startControl.element, send, result, feedback, manualResume.element, status);
   const overlay = new Group();
   const releaseOverlay = addOverlay(overlay);
   const renderNotice = () => {
@@ -358,6 +340,7 @@ export const mountPanel: MountPanel = (container, context) => {
     manualResume.dispose();
     fileControl.dispose();
     importControl.dispose();
+    startControl.dispose();
     clearOverlay(overlay);
     releaseOverlay();
     resultListeners.delete(resultListener);

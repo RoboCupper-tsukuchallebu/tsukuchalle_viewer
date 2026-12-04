@@ -171,6 +171,48 @@ describe("ゲームパッドの点を取り込む", () => {
   });
 });
 
+describe("ゲームパッドの点の読み込み方（Issue #45）", () => {
+  const chooseMode = (mode: "append" | "prepend") => {
+    const select = container.querySelector<HTMLSelectElement>('[data-role="import-mode"]');
+    if (!select) throw new Error("読み込み方の欄がありません");
+    select.value = mode;
+    select.dispatchEvent(new Event("change"));
+  };
+
+  it("後ろに足す: 確認画面につなぎ目の距離を出し、承認すると今の点の後ろに足す（今の点の行動は保つ）", async () => {
+    const context = createContext();
+    dispose = mountPanel(container, context);
+    waypointStore.replaceAll([{ x: 0, y: 0, arrival_radius_m: 1, arrival_action: 1 }]);
+    context.topicStore.put(topicNames.gamepadWaypoints, pathOf([[3, 4], [5, 4]]), 0n);
+    chooseMode("append");
+
+    importButton(container).click();
+    await vi.waitFor(() => { expect(confirmDialog()).not.toBeNull(); });
+    expect(confirmDialog()?.textContent).toContain("1 番目と 2 番目の距離: 5.00 m");
+    expect(confirmDialog()?.textContent).not.toMatch(/離れています/);
+    clickDialog("confirm");
+
+    await vi.waitFor(() => { expect(waypointStore.get()).toEqual([
+      { x: 0, y: 0, arrival_radius_m: 1, arrival_action: 1 }, { x: 3, y: 4, arrival_radius_m: 0 }, { x: 5, y: 4, arrival_radius_m: 0 },
+    ]); });
+  });
+
+  it("前に足す: 承認すると先頭に足す", async () => {
+    const context = createContext();
+    dispose = mountPanel(container, context);
+    waypointStore.add(9, 9);
+    context.topicStore.put(topicNames.gamepadWaypoints, pathOf([[1, 2]]), 0n);
+    chooseMode("prepend");
+
+    importButton(container).click();
+    await vi.waitFor(() => { expect(confirmDialog()).not.toBeNull(); });
+    expect(confirmDialog()?.textContent).toContain("前に");
+    clickDialog("confirm");
+
+    await vi.waitFor(() => { expect(waypointStore.get()).toEqual([{ x: 1, y: 2, arrival_radius_m: 0 }, { x: 9, y: 9, arrival_radius_m: 0 }]); });
+  });
+});
+
 describe("ゲームパッドの waypoint の購読（閲覧用の接続、参照カウント）", () => {
   it("開くと閲覧用の接続で購読し、閉じると手放す", () => {
     const context = createContext();
@@ -306,6 +348,37 @@ describe("タブの再訪・サービスの停止", () => {
 
     expect(waypointStore.get()).toEqual([{ x: 9, y: 9, arrival_radius_m: 0 }]);
     expect(reasonText(container)).toContain("取り込みませんでした");
+  });
+
+  it("確認を待っている間に一覧が変わったときは、確認した内容と違うので取り込まない", async () => {
+    const context = createContext();
+    dispose = mountPanel(container, context);
+    waypointStore.add(9, 9);
+    context.topicStore.put(topicNames.gamepadWaypoints, pathOf([[1, 2]]), 0n);
+    importButton(container).click();
+    await vi.waitFor(() => { expect(confirmDialog()).not.toBeNull(); });
+
+    waypointStore.add(8, 8);
+    clickDialog("confirm");
+    await vi.waitFor(() => { expect(reasonText(container)).toContain("確認している間に一覧が変わったため、取り込みませんでした。"); });
+
+    expect(waypointStore.get()).toEqual([{ x: 9, y: 9, arrival_radius_m: 0 }, { x: 8, y: 8, arrival_radius_m: 0 }]);
+  });
+
+  it("確認を待っている間に走り始める点だけが変わったときも、取り込まない", async () => {
+    const context = createContext();
+    dispose = mountPanel(container, context);
+    waypointStore.replaceAll([{ x: 9, y: 9, arrival_radius_m: 0 }, { x: 8, y: 8, arrival_radius_m: 0 }]);
+    context.topicStore.put(topicNames.gamepadWaypoints, pathOf([[1, 2]]), 0n);
+    importButton(container).click();
+    await vi.waitFor(() => { expect(confirmDialog()).not.toBeNull(); });
+
+    waypointStore.setStartIndex(1);
+    clickDialog("confirm");
+    await vi.waitFor(() => { expect(reasonText(container)).toContain("確認している間に一覧が変わったため"); });
+
+    expect(waypointStore.get()).toHaveLength(2);
+    expect(waypointStore.startIndex()).toBe(1);
   });
 });
 

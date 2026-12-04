@@ -233,3 +233,136 @@ describe("ロボットの data/waypoints から読み込む", () => {
     expect(waypointStore.get()).toEqual(existingPoints);
   });
 });
+
+describe("読み込み方（置き換え・後ろに足す・前に足す。Issue #45）", () => {
+  const chooseMode = (mode: "replace" | "append" | "prepend") => {
+    const select = find<HTMLSelectElement>('[data-role="import-mode"]');
+    select.value = mode;
+    select.dispatchEvent(new Event("change"));
+  };
+
+  it("既定は置き換え", () => {
+    dispose = mountPanel(container, createContext());
+
+    expect(find<HTMLSelectElement>('[data-role="import-mode"]').value).toBe("replace");
+  });
+
+  it("後ろに足す: 確認画面に合計とつなぎ目の距離を出し、承認すると今の点の後ろに足す。行動・番号の順は保ち、送信はしない", async () => {
+    dispose = mountPanel(container, createContext());
+    waypointStore.replaceAll(existingPoints);
+    chooseMode("append");
+
+    const pending = chooseFile(validYaml);
+    await vi.waitFor(() => { expect(confirmDialog()).not.toBeNull(); });
+    const dialogText = confirmDialog()?.textContent ?? "";
+    expect(dialogText).toContain("後ろに");
+    expect(dialogText).toContain("合わせて 5 点");
+    expect(dialogText).toContain(`3 番目と 4 番目の距離: ${Math.hypot(6, 5).toFixed(2)} m`);
+    expect(dialogText).toMatch(/つなぎ目.*離れています/);
+    clickDialog("confirm");
+    await pending;
+
+    expect(waypointStore.get()).toEqual([...existingPoints, ...importedPoints]);
+    expect(message()).toContain("後ろに足す");
+    expect(sendGoal).not.toHaveBeenCalled();
+  });
+
+  const chooseStart = (index: number) => {
+    const select = find<HTMLSelectElement>('[data-role="start-waypoint"]');
+    select.value = String(index);
+    select.dispatchEvent(new Event("change"));
+  };
+
+  it("前に足す（走り始める点を選んでいた）: 承認すると先頭に足し、走り始める点は同じ点を指すようにずれる（規則 A）", async () => {
+    dispose = mountPanel(container, createContext());
+    waypointStore.replaceAll(existingPoints);
+    chooseStart(1);
+    chooseMode("prepend");
+
+    const pending = chooseFile(validYaml);
+    await vi.waitFor(() => { expect(confirmDialog()).not.toBeNull(); });
+    expect(confirmDialog()?.textContent).toContain("走り始める点: 2 番目 → 4 番目（選んだ点と同じ点）");
+    clickDialog("confirm");
+    await pending;
+
+    expect(waypointStore.get()).toEqual([...importedPoints, ...existingPoints]);
+    expect(waypointStore.startIndex()).toBe(3);
+    expect(waypointStore.isStartChosen()).toBe(true);
+    expect(find<HTMLSelectElement>('[data-role="start-waypoint"]').value).toBe("3");
+    expect(sendGoal).not.toHaveBeenCalled();
+  });
+
+  it("前に足す（走り始める点を選んでいない）: 走り始める点は 1 番目（前に足した点）のまま（規則 A）", async () => {
+    dispose = mountPanel(container, createContext());
+    waypointStore.replaceAll(existingPoints);
+    chooseMode("prepend");
+
+    const pending = chooseFile(validYaml);
+    await vi.waitFor(() => { expect(confirmDialog()).not.toBeNull(); });
+    expect(confirmDialog()?.textContent).toContain("前に足した点から走ります");
+    clickDialog("confirm");
+    await pending;
+
+    expect(waypointStore.get()).toEqual([...importedPoints, ...existingPoints]);
+    expect(waypointStore.startIndex()).toBe(0);
+    expect(waypointStore.isStartChosen()).toBe(false);
+  });
+
+  it("確認している間に走り始める点だけが変わったときも、確認した内容と違うので取り込まない", async () => {
+    dispose = mountPanel(container, createContext());
+    waypointStore.replaceAll(existingPoints);
+    chooseMode("prepend");
+
+    const pending = chooseFile(validYaml);
+    await vi.waitFor(() => { expect(confirmDialog()).not.toBeNull(); });
+    chooseStart(2);
+    clickDialog("confirm");
+    await pending;
+
+    expect(message()).toContain("確認している間に一覧が変わったため、取り込みませんでした。");
+    expect(waypointStore.get()).toEqual(existingPoints);
+    expect(waypointStore.startIndex()).toBe(2);
+  });
+
+  it("足すときも、取り消せば一覧は変わらない", async () => {
+    dispose = mountPanel(container, createContext());
+    waypointStore.replaceAll(existingPoints);
+    chooseMode("append");
+
+    const pending = chooseFile(validYaml);
+    await vi.waitFor(() => { expect(confirmDialog()).not.toBeNull(); });
+    clickDialog("cancel");
+    await pending;
+
+    expect(waypointStore.get()).toEqual(existingPoints);
+  });
+
+  it("足すときも、検査に通らないファイルは取り込まない", async () => {
+    dispose = mountPanel(container, createContext());
+    waypointStore.replaceAll(existingPoints);
+    chooseMode("append");
+
+    await chooseFile("frame_id: odom\nwaypoints:\n- {x: 1, y: 2}\n");
+
+    expect(confirmDialog()).toBeNull();
+    expect(waypointStore.get()).toEqual(existingPoints);
+  });
+
+  it("ロボットの data/waypoints からも、後ろに足せる", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockImplementation((url: string) => Promise.resolve(url === "/api/services/waypoints"
+      ? { ok: true, status: 200, json: () => Promise.resolve({ files: [{ name: "gamepad_a.yaml", size_bytes: validYaml.length, modified_at: "2026-12-03T10:00:00Z" }] }) }
+      : { ok: true, status: 200, json: () => Promise.resolve({ name: "gamepad_a.yaml", size_bytes: validYaml.length, text: validYaml }) })));
+    dispose = mountPanel(container, createContext());
+    waypointStore.replaceAll(existingPoints);
+    chooseMode("append");
+
+    find<HTMLButtonElement>('[data-role="robot-list-refresh"]').click();
+    await vi.waitFor(() => { expect(find<HTMLSelectElement>('[data-role="robot-file-select"]').options.length).toBe(1); });
+    find<HTMLSelectElement>('[data-role="robot-file-select"]').value = "gamepad_a.yaml";
+    find<HTMLButtonElement>('[data-role="robot-import"]').click();
+    await vi.waitFor(() => { expect(confirmDialog(), message()).not.toBeNull(); });
+    clickDialog("confirm");
+
+    await vi.waitFor(() => { expect(waypointStore.get()).toEqual([...existingPoints, ...importedPoints]); });
+  });
+});

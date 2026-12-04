@@ -1,4 +1,5 @@
-import { cloudTopicChoices, pointCloudLimits, topicNames } from "../../config.ts";
+import { cloudTopicChoices, pointCloudLimits, storageKeys, topicNames } from "../../config.ts";
+import { createPointSizeInput } from "./pointSize.ts";
 
 /** 候補の一覧（datalist）の id をフォームごとに別にする。 */
 let topicListCount = 0;
@@ -36,6 +37,10 @@ export function createControlsForm() {
   };
   const limit = numberInput("点数の上限 ", pointCloudLimits.defaultMaximumPoints);
   const mapLimit = numberInput("地図の点数の上限 ", pointCloudLimits.savedMapMaximumPoints);
+  const pointSize = createPointSizeInput(storageKeys.pointSize);
+  label("点群の点の大きさ (m) ", pointSize);
+  const mapPointSize = createPointSizeInput(storageKeys.mapPointSize);
+  label("地図の点の大きさ (m) ", mapPointSize);
   const velodyne = document.createElement("input");
   velodyne.type = "checkbox";
   label("velodyne を表示 ", velodyne);
@@ -120,7 +125,7 @@ export function createControlsForm() {
   const mapInput = savedMap.input;
   const trajectoryInput = topicInput("軌跡 ", topicNames.savedTrajectory);
   const missingTopicHints = { pointCloud: pointCloud.missingHint, velodyne: velodyneTopic.missingHint, savedMap: savedMap.missingHint };
-  return { root, frame, limit, mapLimit, velodyne, navigationDebug, navigationDebugText, gamepadWaypoints, obstacle, unknownCells, zoneDimensions, obstacleStatus, zoneSource, zoneWarning, pointCloudInput, velodyneInput, mapInput, trajectoryInput, missingTopicHints };
+  return { root, frame, limit, mapLimit, pointSize, mapPointSize, velodyne, navigationDebug, navigationDebugText, gamepadWaypoints, obstacle, unknownCells, zoneDimensions, obstacleStatus, zoneSource, zoneWarning, pointCloudInput, velodyneInput, mapInput, trajectoryInput, missingTopicHints };
 }
 
 export type ControlsForm = ReturnType<typeof createControlsForm>;

@@ -5,6 +5,7 @@ import type { CloudLayer } from "./cloudLayer.ts";
 import { clampMaximumPoints, type ControlsForm } from "./controlsForm.ts";
 import { createCloudWorkers } from "./cloudWorkers.ts";
 import { bindCloudSubscriptions } from "./cloudSubscriptions.ts";
+import { applyPointSizes } from "./pointSize.ts";
 import { type CloudLayerId } from "./layers.ts";
 
 /** 画面の欄で選んだ点群のトピック。velodyne はスイッチが OFF なら undefined。 */
@@ -45,6 +46,17 @@ export function createCloudController(
 ): { layers: Map<CloudLayerId, CloudLayer>; dispose: () => void } {
   const { layers, workers, startWorker, dispose } = createCloudWorkers(scene, form, report, refresh);
   const releaseSubscriptions = bindCloudSubscriptions(context, form, layers, startWorker);
+  // 点の大きさは、覚えた値で始め、欄を変えたらすぐ描き直す（数を打つ途中の input でも変える）。
+  const updatePointSizes = () => {
+    applyPointSizes(form, layers);
+    refresh();
+  };
+  applyPointSizes(form, layers);
+  const pointSizeInputs = [form.pointSize, form.mapPointSize];
+  for (const input of pointSizeInputs) {
+    input.addEventListener("input", updatePointSizes);
+    input.addEventListener("change", updatePointSizes);
+  }
   const client = context.connections.viewing;
   const releaseMessages = client.on("message", (message) => {
     const channel = client.channels.get(message.channelId);
@@ -66,6 +78,10 @@ export function createCloudController(
     dispose() {
       releaseSubscriptions();
       releaseMessages();
+      for (const input of pointSizeInputs) {
+        input.removeEventListener("input", updatePointSizes);
+        input.removeEventListener("change", updatePointSizes);
+      }
       dispose();
     },
   };

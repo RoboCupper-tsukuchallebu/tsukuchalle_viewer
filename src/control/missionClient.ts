@@ -22,13 +22,16 @@ export type Waypoint = {
   heading_rad?: number;
 };
 
-/** lightnav_msgs/Waypoint の全欄。bridge の schema と欄が過不足なく合うよう、省略した欄も既定の値で埋める。 */
-export function createGoal(waypoints: readonly Waypoint[]) {
-  const problem = findGoalProblem(waypoints);
+/**
+ * lightnav_msgs/Waypoint の全欄。bridge の schema と欄が過不足なく合うよう、省略した欄も既定の値で埋める。
+ * startIndex は走り始める点（0 始まり、FollowWaypoints の start_index）。飛ばす点も goal に入れる。
+ */
+export function createGoal(waypoints: readonly Waypoint[], startIndex = 0) {
+  const problem = findGoalProblem(waypoints, startIndex);
   if (problem) throw new Error(`waypoint が不正です: ${problem}`);
   const uuid = crypto.getRandomValues(new Uint8Array(goalIdBytes));
   const messages = waypoints.map((point) => ({ x: point.x, y: point.y, arrival_radius_m: point.arrival_radius_m, ...behaviorOf(point) }));
-  return { goal_id: { uuid }, goal: { waypoints: messages, start_index: 0 } };
+  return { goal_id: { uuid }, goal: { waypoints: messages, start_index: startIndex } };
 }
 
 export class MissionClient {

@@ -107,6 +107,18 @@ export const staleThresholdMs = {
 export const storageKeys = {
   selected3dFrame: "tsukuchalle-viewer.selected3dFrame",
   selectedTab: "tsukuchalle-viewer.selectedTab",
+  /** 3D の点群（と velodyne）の点の大きさ（m）。Issue #45。 */
+  pointSize: "tsukuchalle-viewer.pointSize",
+  /** 3D の保存地図の点の大きさ（m）。Issue #45。 */
+  mapPointSize: "tsukuchalle-viewer.mapPointSize",
+} as const;
+
+/** 3D の点群・保存地図の点の大きさ（m。遠くにあるほど小さく見える）。既定は今までの大きさ。 */
+export const pointSizeMeters = {
+  default: 0.08,
+  minimum: 0.01,
+  maximum: 1,
+  step: 0.01,
 } as const;
 
 // 手動走行の最大の速さ（Issue #16）。上限の数（0.6・1.5 など）はロボット側の設定ファイルだけが持つ。ここには書かない。
