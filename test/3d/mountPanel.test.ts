@@ -4,7 +4,8 @@ import { Object3D } from "three";
 import fixtures from "../fixtures/rosMessages.json";
 import { FoxgloveClient } from "../../src/connection/foxgloveClient.ts";
 import { createChannelDecoder } from "../../src/decoding/channelDecoder.ts";
-import { topicNames } from "../../src/config.ts";
+import { storageKeys, topicNames } from "../../src/config.ts";
+import { CloudLayer } from "../../src/panels/3d/cloudLayer.ts";
 import { DiagnosticsStore } from "../../src/store/diagnosticsStore.ts";
 import { TopicStore } from "../../src/store/topicStore.ts";
 import { bindClientToTopicStore } from "../../src/store/channelBinding.ts";
@@ -355,4 +356,31 @@ it("選んだトピックが出ていないときだけ、欄のそばに一言�
   expect([pointCloudHint.hidden, velodyneHint.hidden, mapHint.hidden]).toEqual([true, true, true]);
   release();
   context.channelBinding.dispose();
+});
+
+it("点群・地図の点の大きさは、覚えた値で始まり、欄を変えるとすぐ変わる（Issue #45）", () => {
+  vi.stubGlobal("Worker", FakeWorker);
+  localStorage.setItem(storageKeys.mapPointSize, "0.3");
+  const setPointSize = vi.spyOn(CloudLayer.prototype, "setPointSize");
+  const context = makeContext();
+  const container = document.createElement("div");
+  const release = mountPanel(container, context);
+  const sizeInput = (text: string) => {
+    const label = [...container.querySelectorAll("label")].find((candidate) => candidate.textContent.startsWith(text));
+    const input = label?.querySelector("input");
+    if (!input) throw new Error(`${text} の欄がありません`);
+    return input;
+  };
+
+  expect(setPointSize.mock.calls.map(([size]) => size).sort()).toEqual([0.08, 0.08, 0.3]);
+  setPointSize.mockClear();
+  const cloudSize = sizeInput("点群の点の大きさ");
+  cloudSize.value = "0.5";
+  cloudSize.dispatchEvent(new Event("input"));
+  expect(setPointSize.mock.calls.map(([size]) => size).sort()).toEqual([0.3, 0.5, 0.5]);
+
+  release();
+  context.channelBinding.dispose();
+  setPointSize.mockRestore();
+  localStorage.clear();
 });

@@ -36,15 +36,18 @@ let latestGoalId: Uint8Array | undefined;
 const resultListeners = new Set<(message: string) => void>();
 /** 最後に mission へ受理された waypoint。一覧がこれと違えば、送り直すまで mission に反映されていない。 */
 let sentPoints: readonly Waypoint[] | undefined;
+/** 最後に mission へ受理された走り始める点（0 始まり）。走り始める点だけを変えても、送り直すまで反映されない。 */
+let sentStartIndex: number | undefined;
 const sentListeners = new Set<() => void>();
-const unsentChangeNotice = "送信済みの mission には反映されていません。変えた waypoint は「mission に送信」で送り直したときに反映されます。";
+const unsentChangeNotice = "送信済みの mission には反映されていません。変えた waypoint（走り始める点を含む）は「mission に送信」で送り直したときに反映されます。";
 
 function snapshotOf(points: readonly Waypoint[]): string {
   return JSON.stringify(points.map((point) => [point.x, point.y, point.arrival_radius_m, behaviorKey(point)]));
 }
 
 function hasUnsentChange(): boolean {
-  return sentPoints !== undefined && snapshotOf(sentPoints) !== snapshotOf(waypointStore.get());
+  if (sentPoints === undefined) return false;
+  return snapshotOf(sentPoints) !== snapshotOf(waypointStore.get()) || sentStartIndex !== waypointStore.startIndex();
 }
 
 function setMissionResult(message: string): void {
@@ -248,7 +251,7 @@ async function sendMission(client: MissionClient, context: PanelContext): Promis
     setMissionResult(String(error));
     return;
   }
-  if (!await confirmMissionSend(goal, createdFrom, sentPoints, context) || !canSend()) return;
+  if (!await confirmMissionSend(goal, createdFrom, sentPoints === undefined ? undefined : { points: sentPoints, startIndex: sentStartIndex ?? 0 }, context) || !canSend()) return;
   latestGoalId = goal.goal_id.uuid.slice();
   try {
     const response = record(await client.sendGoal(goal));
@@ -258,6 +261,7 @@ async function sendMission(client: MissionClient, context: PanelContext): Promis
       return;
     }
     sentPoints = createdFrom;
+    sentStartIndex = startIndex;
     sentListeners.forEach((listener) => { listener(); });
     setMissionResult("goal を受理しました。結果を待っています");
     const result = record(await client.getResult(goal.goal_id));

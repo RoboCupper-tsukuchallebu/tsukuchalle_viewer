@@ -29,10 +29,19 @@ function collectWarnings(context: PanelContext, startIndex: number, localization
   return warnings;
 }
 
+/** 前回 mission へ受理された内容（点と走り始める点）。 */
+export type SentMission = { points: readonly Waypoint[]; startIndex: number };
+
+/** 前回送った走り始める点から変わっていれば、その一行。番号は 1 始まり。 */
+export function describeStartChangeFromSent(sent: SentMission | undefined, startIndex: number): string[] {
+  if (!sent || sent.startIndex === startIndex) return [];
+  return [`走り始める点の変更: 前回 ${String(sent.startIndex + 1)} 番目 → 今回 ${String(startIndex + 1)} 番目`];
+}
+
 export function confirmMissionSend(
   goal: ReturnType<typeof createGoal>,
   current: readonly Waypoint[],
-  sentPoints: readonly Waypoint[] | undefined,
+  sent: SentMission | undefined,
   context: PanelContext,
 ): Promise<boolean> {
   const points = goal.goal.waypoints;
@@ -52,6 +61,7 @@ export function confirmMissionSend(
     `${startLabel}までの距離: ${distanceText}`,
     ...describeBehaviorLines(points, startIndex),
     ...[describeFinalPassNotice(points)].filter((notice) => notice !== undefined),
-    ...describeChangesFromSent(sentPoints, current),
+    ...describeChangesFromSent(sent?.points, current),
+    ...describeStartChangeFromSent(sent, startIndex),
   ], warnings: collectWarnings(context, startIndex, localization), confirmLabel: "送信" });
 }

@@ -18,10 +18,15 @@ export function createStartWaypointControl(): StartWaypointControl {
   select.dataset["role"] = "start-waypoint";
   label.append(select);
 
+  /** 選択肢を作った点の数。ドラッグ中など、点の数が変わらない更新では作り直さない。 */
+  let optionCount = -1;
   const render = () => {
-    const points = waypointStore.get();
-    select.replaceChildren(...points.map((_, index) => Object.assign(document.createElement("option"), { value: String(index), textContent: optionText(index) })));
-    select.disabled = points.length === 0;
+    const count = waypointStore.get().length;
+    if (count !== optionCount) {
+      select.replaceChildren(...Array.from({ length: count }, (_, index) => Object.assign(document.createElement("option"), { value: String(index), textContent: optionText(index) })));
+      optionCount = count;
+    }
+    select.disabled = count === 0;
     select.value = String(waypointStore.startIndex());
   };
   select.addEventListener("change", () => {

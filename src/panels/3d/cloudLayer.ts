@@ -1,4 +1,5 @@
 import { BufferAttribute, BufferGeometry, Points, PointsMaterial } from "three";
+import { pointSizeMeters } from "../../config.ts";
 import type { ExtractedPointCloud } from "../../decoding/pointCloud.ts";
 
 export class CloudLayer {
@@ -9,7 +10,7 @@ export class CloudLayer {
   constructor(capacity: number) {
     this.capacity = capacity;
     this.geometry = this.createGeometry(capacity);
-    this.object = new Points(this.geometry, new PointsMaterial({ size: 0.08, vertexColors: true }));
+    this.object = new Points(this.geometry, new PointsMaterial({ size: pointSizeMeters.default, vertexColors: true }));
     // 点群は表示フレームの変換で動くため、カリングを使わない。
     this.object.frustumCulled = false;
   }
@@ -53,6 +54,10 @@ export class CloudLayer {
       return undefined;
     }
     return { positions: position.array, count };
+  }
+  /** 点の大きさ（m）を変える。material は geometry を作り直しても同じものを使うので、次の描画から効く。 */
+  setPointSize(sizeMeters: number): void {
+    this.object.material.size = sizeMeters;
   }
   dispose(): void {
     this.geometry.dispose();
