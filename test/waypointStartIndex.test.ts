@@ -75,6 +75,17 @@ describe("走り始める点（start_index）", () => {
     expect(waypointStore.get()[1]?.x).toBe(1);
   });
 
+  it("選んでいなければ、並べ替えても 0（新しい 1 番目から）のままで、選んでいないのまま（規則 A）", () => {
+    waypointStore.move(0, 1);
+    expect(waypointStore.startIndex()).toBe(0);
+    expect(waypointStore.get()[0]?.x).toBe(1);
+    expect(waypointStore.isStartChosen()).toBe(false);
+
+    waypointStore.move(2, -2);
+    expect(waypointStore.startIndex()).toBe(0);
+    expect(waypointStore.isStartChosen()).toBe(false);
+  });
+
   it("末尾に点を足しても変わらない", () => {
     waypointStore.setStartIndex(3);
 

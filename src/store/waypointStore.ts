@@ -5,12 +5,12 @@ type WaypointBehaviorPatch = Partial<Pick<Waypoint, "arrival_action" | "wait_s" 
 let points: Waypoint[] = [];
 /**
  * 走り始める点の番号（0 始まり。FollowWaypoints の start_index）。既定は 0（最初の点から）。
- * 一覧を変えても同じ点を指すようについていく（前の点を消す・並べ替え）。その点を消したときと、丸ごと置き換えたときは 0 に戻る。
+ * 一覧を変えても同じ点を指すようについていく（前の点を消す・並べ替え。並べ替えは人が選んだときだけで、選んでいなければ 0）。その点を消したときと、丸ごと置き換えたときは 0 に戻る。
  */
 let startIndex = 0;
 /**
  * 走り始める点を人が選んだか（Issue #45 の規則 A）。選んでいれば、前に足しても同じ点を指すように番号をずらす。
- * 選んでいなければ、前に足したときは 0（足した点から）に戻す（「通過した点を自動で飛ばす」決め方に任せる。その決め方は未実装）。
+ * 選んでいなければ、前に足したとき・並べ替えたときは 0（新しい 1 番目から）にする（「通過した点を自動で飛ばす」決め方に任せる。その決め方は未実装）。
  * 1 番目を選び直したときも「選んだ」とみなす。その点を消したとき・丸ごと置き換えたとき・範囲外で 0 に戻したときは、選んでいないに戻す。
  */
 let isStartChosen = false;
@@ -47,10 +47,11 @@ export const waypointStore = {
     const target = index + offset;
     if (target < 0 || target >= points.length || !points[index]) return;
     const reordered = points.filter((_, pointIndex) => pointIndex !== index);
-    // 番号の並びを同じように並べ替えて、走り始める点がどこへ行ったかを求める。
+    // 選んだ点なら、番号の並びを同じように並べ替えて、その点がどこへ行ったかを求める。選んでいなければ 0（新しい 1 番目から。規則 A）。
     const order = points.map((_, pointIndex) => pointIndex).filter((pointIndex) => pointIndex !== index);
     const reorderedOrder = [...order.slice(0, target), index, ...order.slice(target)];
-    update([...reordered.slice(0, target), points[index], ...reordered.slice(target)], reorderedOrder.indexOf(startIndex));
+    const nextStartIndex = isStartChosen ? reorderedOrder.indexOf(startIndex) : 0;
+    update([...reordered.slice(0, target), points[index], ...reordered.slice(target)], nextStartIndex);
   },
   /** 点の位置（map 座標）だけを変える。到達半径と順序はそのまま。 */
   setPosition: (index: number, x: number, y: number): void => {
