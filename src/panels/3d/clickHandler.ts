@@ -1,4 +1,4 @@
-import { Raycaster, Vector2, type PerspectiveCamera } from "three";
+import { Raycaster, Vector2, type Camera } from "three";
 import { groundClick } from "./groundClick.ts";
 import type { TransformTree } from "./transformTree.ts";
 import { dragThresholdPixels } from "./pointerThresholds.ts";
@@ -6,7 +6,8 @@ import { isInitialPoseMode, notifyGroundClick } from "./viewApi.ts";
 
 export function attachClickHandler(
   canvas: HTMLCanvasElement,
-  camera: PerspectiveCamera,
+  /** 今描いているカメラ（3D と上から見る表示で替わる）。 */
+  activeCamera: () => Camera,
   transformTree: TransformTree,
   selectedFrame: () => string,
   report: (key: string, reason: string) => void,
@@ -44,7 +45,7 @@ export function attachClickHandler(
       (-(event.clientY - canvasRectangle.top) / canvasRectangle.height) * 2 + 1,
     );
     const raycaster = new Raycaster();
-    raycaster.setFromCamera(position, camera);
+    raycaster.setFromCamera(position, activeCamera());
     const result = groundClick(raycaster.ray, selectedFrame(), transformTree, Date.now());
     report("click", result.isPlaceable ? "" : result.reason);
     notifyGroundClick(result);

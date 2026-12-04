@@ -26,6 +26,11 @@ export function createControlsForm() {
   initial.textContent = "map";
   frame.append(initial);
   label("表示フレーム ", frame);
+  // 上から見る表示（正射影）。初期位置の設定や waypoint の配置で、場所と向きを決めやすくする（Issue #48）。
+  const topDownButton = document.createElement("button");
+  topDownButton.type = "button";
+  topDownButton.dataset.control = "top-down-view";
+  root.append(topDownButton);
   const numberInput = (text: string, value: number) => {
     const input = document.createElement("input");
     input.type = "number";
@@ -125,7 +130,7 @@ export function createControlsForm() {
   const mapInput = savedMap.input;
   const trajectoryInput = topicInput("軌跡 ", topicNames.savedTrajectory);
   const missingTopicHints = { pointCloud: pointCloud.missingHint, velodyne: velodyneTopic.missingHint, savedMap: savedMap.missingHint };
-  return { root, frame, limit, mapLimit, pointSize, mapPointSize, velodyne, navigationDebug, navigationDebugText, gamepadWaypoints, obstacle, unknownCells, zoneDimensions, obstacleStatus, zoneSource, zoneWarning, pointCloudInput, velodyneInput, mapInput, trajectoryInput, missingTopicHints };
+  return { root, frame, topDownButton, limit, mapLimit, pointSize, mapPointSize, velodyne, navigationDebug, navigationDebugText, gamepadWaypoints, obstacle, unknownCells, zoneDimensions, obstacleStatus, zoneSource, zoneWarning, pointCloudInput, velodyneInput, mapInput, trajectoryInput, missingTopicHints };
 }
 
 export type ControlsForm = ReturnType<typeof createControlsForm>;

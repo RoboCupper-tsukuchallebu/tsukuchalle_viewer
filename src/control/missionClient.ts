@@ -1,6 +1,7 @@
 import type { FoxgloveClient } from "../connection/foxgloveClient.ts";
 import { createCdrDecoder, createCdrEncoder } from "../decoding/channelDecoder.ts";
 import { createInitialPoseRequest, parseInitialPoseResponse, setInitialPoseServiceName, setInitialPoseTimeoutMs, type InitialPose, type InitialPoseResponse } from "./initialPose.ts";
+import { createEvaluatePoseRequest, evaluatePoseServiceName, evaluatePoseTimeoutMs, parseEvaluatePoseResponse, type PoseCandidate, type PoseEvaluation } from "./evaluatePose.ts";
 import { findRequestFieldProblems } from "./requestFieldCheck.ts";
 import { behaviorOf, findGoalProblem } from "./waypointArrival.ts";
 
@@ -90,6 +91,12 @@ export class MissionClient {
   async setInitialPose(pose: InitialPose): Promise<InitialPoseResponse> {
     const request = createInitialPoseRequest(pose);
     return parseInitialPoseResponse(await this.call(setInitialPoseServiceName, request, setInitialPoseTimeoutMs, true));
+  }
+
+  /** 候補の照合の当たり（読むだけ）。失敗・タイムアウト・サービスが無いときは例外。評価できない理由は success=false と message。 */
+  async evaluatePose(candidate: PoseCandidate): Promise<PoseEvaluation> {
+    const request = createEvaluatePoseRequest(candidate);
+    return parseEvaluatePoseResponse(await this.call(evaluatePoseServiceName, request, evaluatePoseTimeoutMs, true));
   }
 
   /** std_srvs/Trigger の mission のサービス。要求は欄が無く、応答は success と message。 */

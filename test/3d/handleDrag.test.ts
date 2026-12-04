@@ -60,7 +60,7 @@ function setUp(options: { transformTree?: TransformTree } = {}) {
   const controls = { enabled: true };
   const overlayGroup = new Group();
   const report = vi.fn();
-  const detach = attachHandleDragHandler(canvas, camera, controls, overlayGroup, options.transformTree ?? createTransformTree(), () => "map", report);
+  const detach = attachHandleDragHandler(canvas, () => camera, controls, overlayGroup, options.transformTree ?? createTransformTree(), () => "map", report);
   // clickHandler / OrbitControls の代わり。つかんだときは、ここに pointerdown が届かない。
   const bubbledPointerDown = vi.fn();
   canvas.addEventListener("pointerdown", bubbledPointerDown);

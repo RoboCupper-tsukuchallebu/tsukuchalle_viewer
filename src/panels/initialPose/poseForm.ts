@@ -33,6 +33,15 @@ export function parsePoseForm(state: PoseFormState): ParsedPose {
   return { isValid: true, pose: { x, y, z, yawRadians: degreesToRadians(yawDegrees) } };
 }
 
+/** 照合の当たりの候補（map の x, y と yaw）。評価は z を使わない（ノードが地図の高さから決める）ので、z が空でも作る。 */
+export function parseEvaluationCandidate(state: PoseFormState): { x: number; y: number; yawRadians: number } | undefined {
+  const x = parseNumber(state.x);
+  const y = parseNumber(state.y);
+  const yawDegrees = parseNumber(state.yawDegrees);
+  if (!state.isYawSpecified || ![x, y, yawDegrees].every(Number.isFinite)) return undefined;
+  return { x, y, yawRadians: degreesToRadians(yawDegrees) };
+}
+
 const fractionDigits = 2;
 
 /** 前回の自己位置の z の出どころ。base_footprint 以外のときは、高さがずれうることも書く。 */

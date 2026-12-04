@@ -176,3 +176,24 @@ export function registerDragHandles(owner: DragHandleOwner): () => void {
 export function getDragHandles(): DragHandleOwner | undefined {
   return dragHandleOwner;
 }
+
+/** 上から見る表示（正射影、Issue #48）。初期位置のモードに入ると自動で入り、出ると戻る。waypoint の編集でも手で切り替えられる。 */
+const topDownListeners = new Set<(isActive: boolean) => void>();
+let isTopDownViewActive = false;
+
+export function setTopDownView(isActive: boolean): void {
+  if (isTopDownViewActive === isActive) return;
+  isTopDownViewActive = isActive;
+  topDownListeners.forEach((listener) => { listener(isActive); });
+}
+
+export function isTopDownView(): boolean {
+  return isTopDownViewActive;
+}
+
+export function onTopDownViewChange(listener: (isActive: boolean) => void): () => void {
+  topDownListeners.add(listener);
+  return () => {
+    topDownListeners.delete(listener);
+  };
+}

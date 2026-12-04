@@ -10,7 +10,7 @@ import {
   Scene,
   WebGLRenderer,
 } from "three";
-import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { createViewCameras, withPointSizesInPixels } from "./topDownView.ts";
 
 export function createScene(canvasHost: HTMLElement) {
   let renderer: WebGLRenderer;
@@ -25,8 +25,8 @@ export function createScene(canvasHost: HTMLElement) {
   const camera = new PerspectiveCamera(50, 1, 0.05, 10000);
   camera.up.set(0, 0, 1);
   camera.position.set(12, -12, 12);
-  const controls = new OrbitControls(camera, renderer.domElement);
-  controls.update();
+  const cameras = createViewCameras(camera, renderer.domElement);
+  cameras.perspectiveControls.update();
   const grid = new GridHelper(100, 100);
   grid.rotation.x = Math.PI / 2;
   scene.add(grid);
@@ -44,10 +44,11 @@ export function createScene(canvasHost: HTMLElement) {
       const width = canvasHost.clientWidth || 1;
       const height = canvasHost.clientHeight || 1;
       renderer.setSize(width, height, false);
-      camera.aspect = width / height;
-      camera.updateProjectionMatrix();
-      controls.update();
-      renderer.render(scene, camera);
+      cameras.update(width, height);
+      // 画素の比は既定の 1 のまま（setPixelRatio は使っていない）なので、canvas の高さがそのまま描くピクセル数。
+      const pixelsPerMeter = cameras.pixelsPerMeter(height);
+      if (pixelsPerMeter === undefined) renderer.render(scene, camera);
+      else withPointSizesInPixels(scene, pixelsPerMeter, () => { renderer.render(scene, cameras.activeCamera()); });
       animation = requestAnimationFrame(draw);
     };
     draw();
@@ -56,7 +57,7 @@ export function createScene(canvasHost: HTMLElement) {
     };
   }
   function dispose(): void {
-    controls.dispose();
+    cameras.dispose();
     renderer.dispose();
     robotGeometry.dispose();
     robotMaterial.dispose();
@@ -68,7 +69,11 @@ export function createScene(canvasHost: HTMLElement) {
     scene,
     camera,
     renderer,
-    controls,
+    /** 初期位置のモードや点のドラッグが、カメラを止めるのに使う。 */
+    controls: cameras.pointerControls,
+    /** 今描いているカメラ（3D なら透視、上から見る表示なら正射影）。クリックの光線はこれで作る。 */
+    activeCamera: () => cameras.activeCamera(),
+    setTopDown: (isActive: boolean) => { cameras.setTopDown(isActive); },
     robot,
     overlayGroup,
     startRendering,

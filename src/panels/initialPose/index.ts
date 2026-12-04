@@ -6,9 +6,13 @@ import { createElement } from "../../layout/dom.ts";
 import type { MountPanel } from "../../layout/panelContext.ts";
 import { topicNames } from "../../config.ts";
 import { localizationSummary } from "../status/statusData.ts";
+import { transformTreeFor } from "../3d/transformTree.ts";
 import { addOverlay, getLastKnownRobotHeight, getMapHeightAt, isInitialPoseMode, onInitialPoseModeChange, onInitialPosePick, setInitialPoseMode } from "../3d/viewApi.ts";
-import { applyPick, describeLastPoseHeight, emptyPoseFormState, parsePoseForm, refreshHeightForPosition, type PoseFormState } from "./poseForm.ts";
+import { applyPick, describeLastPoseHeight, emptyPoseFormState, parseEvaluationCandidate, parsePoseForm, refreshHeightForPosition, type PoseFormState } from "./poseForm.ts";
 import { findSendBlocker, missionRunningRemainingMs, resetWarnings, sendBlockReasons } from "./sendGuard.ts";
+import { createEvaluationScheduler } from "./evaluationScheduler.ts";
+import { describeEvaluationForConfirmation, presentEvaluation } from "./evaluationView.ts";
+import { createScanPreview } from "./scanPreview.ts";
 import "./initialPose.css";
 
 const markerColor = 0x44ff88;
@@ -55,7 +59,7 @@ function describeResponseFailure(error: unknown): string {
 export const mountPanel: MountPanel = (container, context) => {
   const client = new MissionClient(context.connections.writing);
   const heading = createElement("h2", undefined, "初期位置（自己位置推定）");
-  const hint = createElement("p", undefined, "自己位置推定が初期位置待ち（INITIALIZING）のときや、位置がずれたときに、map 座標で初期位置を入れます。3D の地図の上で、クリックで位置、ドラッグで向きを決められます。");
+  const hint = createElement("p", undefined, "自己位置推定が初期位置待ち（INITIALIZING）のときや、位置がずれたときに、map 座標で初期位置を入れます。地図で設定すると上から見る表示になり、クリックで位置、ドラッグで向きを決められます（ホイール・右ドラッグ・2 本指で拡大と移動）。決めた位置・向きに今のスキャンを重ね、照合の当たりを出します。");
   const modeButton = createElement("button", undefined, "");
   modeButton.type = "button";
   modeButton.dataset["control"] = "initial-pose-mode";
@@ -79,15 +83,41 @@ export const mountPanel: MountPanel = (container, context) => {
   result.dataset["control"] = "initial-pose-result";
   const localization = createElement("p");
   localization.dataset["control"] = "initial-pose-localization";
+  const scanStatus = createElement("p", "initial-pose-scan-status");
+  scanStatus.dataset["control"] = "initial-pose-scan-status";
+  const evaluationText = createElement("p", "initial-pose-evaluation");
+  evaluationText.dataset["control"] = "initial-pose-evaluation";
+  evaluationText.setAttribute("role", "status");
+  const evaluateButton = createElement("button", undefined, "もう一度評価");
+  evaluateButton.type = "button";
+  evaluateButton.dataset["control"] = "initial-pose-evaluate";
   const yawLabel = createElement("label");
   yawLabel.append(yawSpecified, " 向きを指定する（外すと yaw 未指定。静止スキャンの照合で決める）");
   yawSpecified.dataset["control"] = "initial-pose-yaw-specified";
   container.append(heading, hint, modeButton, labeledInput("x (m) ", x, "initial-pose-x"), labeledInput("y (m) ", y, "initial-pose-y"),
     labeledInput("z (m) ", z, "initial-pose-z"), zSource, yawLabel, labeledInput("yaw (度。+x が 0、反時計回り) ", yaw, "initial-pose-yaw"),
-    blockers, sendButton, result, localization);
+    scanStatus, evaluationText, evaluateButton, blockers, sendButton, result, localization);
 
   const overlay = new Group();
   const releaseOverlay = addOverlay(overlay);
+  // スキャンは別の Group に置く（overlay は描き直しのたびに中身を捨てる）。
+  const scanOverlay = new Group();
+  const releaseScanOverlay = addOverlay(scanOverlay);
+  const scanPreview = createScanPreview({
+    client: context.connections.viewing,
+    transformTree: transformTreeFor(context.topicStore),
+    overlay: scanOverlay,
+    onStatus: (text) => { scanStatus.textContent = text; },
+  });
+  // 照合の当たりは読むだけのサービスなので、書き込みのスイッチは求めない（書き込み用の接続は要る）。
+  const evaluation = createEvaluationScheduler({
+    evaluate: (candidate) => client.evaluatePose(candidate),
+    onChange: (state) => {
+      const presented = presentEvaluation(state);
+      evaluationText.textContent = presented.text;
+      evaluationText.dataset["grade"] = presented.grade;
+    },
+  });
   let isSending = false;
 
   const writeToInputs = () => {
@@ -121,6 +151,10 @@ export const mountPanel: MountPanel = (container, context) => {
     const parsed = parsePoseForm(draft);
     clearOverlay(overlay);
     if (parsed.isValid) renderPreview(parsed.pose);
+    const candidatePose = parsed.isValid && parsed.pose.yawRadians !== undefined ? { ...parsed.pose, yawRadians: parsed.pose.yawRadians } : undefined;
+    scanPreview.setPose(candidatePose);
+    evaluation.setCandidate(parseEvaluationCandidate(draft));
+    scanPreview.setActive(isInitialPoseMode());
     const reasons = sendBlockReasons({
       isWriteEnabled: context.writeGate.isEnabled,
       isWritingConnected: context.connections.writing?.state === "connected",
@@ -141,7 +175,11 @@ export const mountPanel: MountPanel = (container, context) => {
   const confirm = (pose: InitialPose): Promise<boolean> => {
     const warnings = resetWarnings(context.topicStore);
     const robotHeight = getLastKnownRobotHeight();
-    const lines = [...describeInitialPose(pose), draft.zSource === "" ? "z: 入力した値" : `z: ${draft.zSource}`];
+    const evaluated = pose.yawRadians === undefined ? undefined : evaluation.resultFor({ x: pose.x, y: pose.y, yawRadians: pose.yawRadians });
+    const lines = [
+      ...describeInitialPose(pose), draft.zSource === "" ? "z: 入力した値" : `z: ${draft.zSource}`,
+      describeEvaluationForConfirmation(evaluated, pose.yawRadians !== undefined),
+    ];
     if (robotHeight) lines.push(`参考: 前回の自己位置の z は ${robotHeight.z.toFixed(2)} m（${robotHeight.frame}）`);
     return requestConfirmation({ title: "初期位置の送信", lines, warnings, confirmLabel: "送信" });
   };
@@ -193,6 +231,7 @@ export const mountPanel: MountPanel = (container, context) => {
   [x, y, z, yaw, yawSpecified].forEach((input) => { input.addEventListener("input", onInput); });
   modeButton.addEventListener("click", () => { setInitialPoseMode(!isInitialPoseMode()); });
   sendButton.addEventListener("click", () => { void send(); });
+  evaluateButton.addEventListener("click", () => { evaluation.reevaluate(); });
 
   // 今の推定位置の z を、z が空のときの既定にする。
   if (draft.z.trim() === "") {
@@ -211,12 +250,21 @@ export const mountPanel: MountPanel = (container, context) => {
     context.topicStore.subscribe(topicNames.localizationStatus, renderLocalization),
     context.topicStore.subscribe(`${actionRoot}/feedback`, render),
   ];
-  if (context.connections.writing) releases.push(context.connections.writing.on("stateChanged", render));
+  if (context.connections.writing) {
+    releases.push(context.connections.writing.on("stateChanged", (state) => {
+      render();
+      // つながり直したら（lightnav が後から起きたときも）、今の候補で評価し直す。
+      if (state === "connected") evaluation.reevaluate();
+    }));
+  }
   writeToInputs();
   render();
   renderLocalization();
   return () => {
     clearTimeout(expiryTimer);
+    evaluation.dispose();
+    scanPreview.dispose();
+    releaseScanOverlay();
     setInitialPoseMode(false);
     releases.forEach((release) => { release(); });
     clearOverlay(overlay);

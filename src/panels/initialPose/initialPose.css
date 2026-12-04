@@ -3,3 +3,10 @@
 .panel-initial-pose input[type="number"] { box-sizing: border-box; width: 7rem; max-width: 100%; min-height: 44px; }
 .panel-initial-pose button { min-height: 44px; margin: 0.25rem 0.5rem 0.25rem 0; }
 .panel-initial-pose .initial-pose-blockers { margin: 0.5rem 0; padding-left: 1.25rem; color: #b45309; font-weight: 600; }
+.panel-initial-pose .initial-pose-scan-status { margin: 0.25rem 0; color: var(--muted); }
+.panel-initial-pose .initial-pose-evaluation { margin: 0.5rem 0; padding: 0.5rem; border-left: 6px solid var(--border); font-weight: 600; }
+/* 良い・注意・悪い・評価できない（Issue #48 の C）。文字にも等級を書くので、色だけに頼らない。 */
+.panel-initial-pose .initial-pose-evaluation[data-grade="good"] { border-left-color: #16a34a; }
+.panel-initial-pose .initial-pose-evaluation[data-grade="caution"] { border-left-color: var(--warning); color: var(--warning); }
+.panel-initial-pose .initial-pose-evaluation[data-grade="bad"] { border-left-color: var(--danger); color: var(--danger); }
+.panel-initial-pose .initial-pose-evaluation[data-grade="unavailable"] { border-left-color: var(--muted); color: var(--muted); }
