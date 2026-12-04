@@ -99,6 +99,39 @@ describe("chooseAutomaticStart（通過した点を自動で飛ばす。Issue #4
       expect(chooseAutomaticStart(reversal, poseAt(9, 0.2)).startIndex).toBe(1);
     });
 
+    it.each([
+      ["区間の真上", 10, 4],
+      ["内側 0.1 m", 9.9, 4],
+      ["外側 0.1 m", 10.1, 4],
+    ])("直角の角を曲がり終えて出ていく区間の前半にいれば、どちら側でも次の点から（%s）", (_label, robotX, robotY) => {
+      const rightAngle = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }];
+
+      expect(chooseAutomaticStart(rightAngle, poseAt(robotX, robotY)).startIndex).toBe(2);
+    });
+
+    it("120° 曲がる角を曲がり終えて 3 m 先（出ていく区間の真上）にいれば、次の点から", () => {
+      const corner = { x: 10, y: 0 };
+      const outgoingDirection = { x: Math.cos((2 * Math.PI) / 3), y: Math.sin((2 * Math.PI) / 3) };
+      const sharpTurn = [{ x: 0, y: 0 }, corner, { x: corner.x + 10 * outgoingDirection.x, y: corner.y + 10 * outgoingDirection.y }];
+
+      const start = chooseAutomaticStart(sharpTurn, poseAt(corner.x + 3 * outgoingDirection.x, corner.y + 3 * outgoingDirection.y));
+
+      expect(start.startIndex).toBe(2);
+    });
+
+    it("折り返しの手前で、帰りの区間の側へずれて近づいている（帰りの区間のほうが近い）ときも、折り返しの点を飛ばさない", () => {
+      const reversal = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 0, y: 1 }];
+
+      expect(chooseAutomaticStart(reversal, poseAt(6, 0.5)).startIndex).toBe(1);
+    });
+
+    it("直角を曲がった直後（角から 1 m 以内）は、内側なら角の点から、外側なら次の点から（残る問題。差は 1 m 以内）", () => {
+      const rightAngle = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }];
+
+      expect(chooseAutomaticStart(rightAngle, poseAt(9.9, 0.8)).startIndex).toBe(1);
+      expect(chooseAutomaticStart(rightAngle, poseAt(10.1, 0.8)).startIndex).toBe(2);
+    });
+
     it("鈍角に曲がる角でも、手前にいれば角の点から、角の先にいれば次の点から", () => {
       const obtuse = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 20, y: 5 }];
 

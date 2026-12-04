@@ -1,7 +1,10 @@
 // 走り始める点を人が選んでいないときの、送るときの既定（Issue #45 の決定 4。ユーザー決定 2026-12-04）。
 // ロボットの今の位置（map）に最も近い点を探し、その点をもう通り過ぎていれば次の点、まだなら、その点から走る。
-// 「通り過ぎた」は、入ってくる区間（前の点→その点）と出ていく区間（その点→次の点）の両方の向きに、ロボットがその点より先にいること。
-// 出ていく区間だけで決めると、曲がり角・折り返しの手前にいるのに通り過ぎたとみなし、角の点を飛ばすため（PR #47 のレビュー）。
+// 「通り過ぎた」は、出ていく区間（その点→次の点）の向きにロボットがその点より先にいて、さらに次のどちらかのとき。
+//   - 入ってくる区間（前の点→その点）の向きにも、その点より先にいる。
+//   - 入ってくる区間より出ていく区間のほうが、passedCornerMarginMeters を超えて近い（90° 以上曲がる角を曲がり終えたとき）。
+// 出ていく区間だけで決めると、曲がり角・折り返しの手前にいるのに通り過ぎたとみなし、角の点を飛ばす（PR #47 のレビュー high）。
+// 入ってくる区間の向きだけを足すと、90° 以上曲がる角を曲がり終えた後も、出ていく区間の前半では角へ戻る（PR #47 のレビュー medium）。
 import type { Waypoint } from "../../control/missionClient.ts";
 import type { RobotPoseInMap } from "../3d/robotPose.ts";
 
@@ -11,6 +14,13 @@ const distanceDecimalPlaces = 2;
  * ルートに沿った道のりが、ロボットを経由した距離よりこれ以上長いときだけ「遠回り」とみなす（一本道で出さないため）。
  */
 export const similarDistanceMarginMeters = 1;
+
+/**
+ * 90° 以上曲がる角で、入ってくる区間の向きにはまだ角より手前にいるとき、出ていく区間のほうがこれを超えて近ければ「曲がり終えた」とみなす。
+ * 幅の狭い折り返しでは 2 つの区間が近いので、どちらの区間の上にいるか位置だけでは決められない。差が小さいうちは飛ばさない側に倒す。
+ * 仕様に無い値（PR #47 で決めた仮の値。ユーザーの確認待ち）。
+ */
+export const passedCornerMarginMeters = 1;
 
 type PlanarPoint = Pick<Waypoint, "x" | "y">;
 
@@ -77,14 +87,33 @@ function isAheadAlong(point: PlanarPoint, segmentFrom: PlanarPoint, segmentTo: P
   return projection > 0;
 }
 
+/** ロボットから区間（線分。端で止める）までの距離。長さ 0 の区間は端の点までの距離。 */
+function distanceToSegment(segmentFrom: PlanarPoint, segmentTo: PlanarPoint, robot: PlanarPoint): number {
+  const segmentX = segmentTo.x - segmentFrom.x;
+  const segmentY = segmentTo.y - segmentFrom.y;
+  const squaredLength = segmentX * segmentX + segmentY * segmentY;
+  if (squaredLength === 0) return distanceBetween(segmentFrom, robot);
+  const unclampedRatio = ((robot.x - segmentFrom.x) * segmentX + (robot.y - segmentFrom.y) * segmentY) / squaredLength;
+  const ratio = Math.min(Math.max(unclampedRatio, 0), 1);
+  return distanceBetween({ x: segmentFrom.x + ratio * segmentX, y: segmentFrom.y + ratio * segmentY }, robot);
+}
+
+/** 入ってくる区間より出ていく区間のほうが、passedCornerMarginMeters を超えて近いか（90° 以上曲がる角を曲がり終えた）。 */
+function isClearlyOnOutgoingSegment(previousPoint: PlanarPoint, point: PlanarPoint, nextPoint: PlanarPoint, robot: PlanarPoint): boolean {
+  const incomingDistanceMeters = distanceToSegment(previousPoint, point, robot);
+  const outgoingDistanceMeters = distanceToSegment(point, nextPoint, robot);
+  return incomingDistanceMeters - outgoingDistanceMeters > passedCornerMarginMeters;
+}
+
 /**
- * もう通り過ぎているか。出ていく区間の向きにも、入ってくる区間の向きにも、ロボットが点より先にいれば通り過ぎた。
- * 1 番目の点には入ってくる区間が無いので、出ていく区間だけで決める。長さ 0 の区間は決められないので、通り過ぎていないとする。
+ * もう通り過ぎているか。出ていく区間の向きにロボットが点より先にいて、入ってくる区間の向きにも先にいるか、
+ * 出ていく区間のほうがはっきり近ければ通り過ぎた。
+ * 1 番目の点には入ってくる区間が無いので、出ていく区間だけで決める。長さ 0 の出ていく区間は決められないので、通り過ぎていないとする。
  */
 function hasPassed(previousPoint: PlanarPoint | undefined, point: PlanarPoint, nextPoint: PlanarPoint, robot: PlanarPoint): boolean {
   const isAheadOfOutgoing = isAheadAlong(point, point, nextPoint, robot);
-  if (!previousPoint) return isAheadOfOutgoing;
-  return isAheadOfOutgoing && isAheadAlong(point, previousPoint, point, robot);
+  if (!isAheadOfOutgoing || !previousPoint) return isAheadOfOutgoing;
+  return isAheadAlong(point, previousPoint, point, robot) || isClearlyOnOutgoingSegment(previousPoint, point, nextPoint, robot);
 }
 
 export function chooseAutomaticStart(points: readonly PlanarPoint[], pose: RobotPoseInMap): AutomaticStart {
