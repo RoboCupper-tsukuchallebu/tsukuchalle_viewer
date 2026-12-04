@@ -13,6 +13,16 @@
 .tuning-item { margin-bottom: 1rem; }
 .tuning-item p { margin: 0.25rem 0; }
 .tuning-label, .tuning-heading { display: block; font-weight: 700; margin: 0.25rem 0; font-size: 1rem; }
+.tuning-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tuning-title-row .tuning-label, .tuning-title-row .tuning-heading { flex: 1 1 auto; min-width: 0; }
+.tuning-help-button { flex: 0 0 auto; min-width: 44px; min-height: 44px; font-weight: 700; }
+.tuning-help { margin: 0.25rem 0; padding: 8px; border: 1px solid var(--muted); border-radius: 6px; font-size: 0.85rem; }
+.tuning-help[hidden] { display: none; }
+.tuning-help-message { margin: 0; }
+.tuning-help-message.is-error { color: var(--danger); font-weight: 700; }
+.tuning-help-list { margin: 0; }
+.tuning-help-list dt { font-weight: 700; margin-top: 0.25rem; }
+.tuning-help-list dd { margin: 0; }
 .tuning-input-row { display: flex; align-items: center; gap: 8px; }
 .tuning-input { flex: 1 1 auto; min-width: 0; box-sizing: border-box; min-height: 44px; }
 .tuning-unit { flex: 0 0 auto; }

@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { WebSocket as NodeWebSocket } from "ws";
 import { tuningItems } from "../src/control/lightnavTuning.ts";
 import { FakeFoxgloveServer, type FakeParameterRule } from "../test/support/fakeFoxgloveServer.ts";
+import { sampleGuideMarkdown } from "../test/support/guideFixture.ts";
 
 // スマートフォンの幅（Issue #25）。
 const phoneViewport = { width: 360, height: 740 };
@@ -138,4 +139,64 @@ test("ノードが拒むと、受け付けませんでしたと今の値・制�
   await expect(result).toContainText("ロボットが受け付けませんでした（今の値: 0.40 m）");
   await expect(result).toContainText("起動時の値より小さい値は受け付けられません");
   await expect(page.locator('[data-tuning="inflation_radius_m-input"]')).toHaveValue("0.2");
+});
+
+/** service-manager の説明の文書の API（Issue #51）を、試験用の文書で返す。 */
+async function routeGuideDocument(page: Page): Promise<void> {
+  await page.route("**/api/services/guide/lightnav-guide.md", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ name: "lightnav-guide.md", size_bytes: 1, text: sampleGuideMarkdown }) }),
+  );
+}
+
+test("幅 360 px で、「？」を押すと意味・既定値・X13 の値・走行中に変更が出て、横にはみ出さず、もう一度押すと閉じる", async ({ page }) => {
+  // Arrange
+  await routeGuideDocument(page);
+  await openParametersTab(page);
+  const helpButton = page.locator('[data-tuning="inflation_radius_m-help-button"]');
+  await helpButton.scrollIntoViewIfNeeded();
+  expect((await helpButton.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(minimumTouchTargetHeight);
+
+  // Act
+  await helpButton.click();
+
+  // Assert
+  const help = page.locator('[data-tuning="inflation_radius_m-help"]');
+  await expect(help).toContainText("障害物の周りに足す余白");
+  await expect(help).toContainText("0.30");
+  await expect(help).toContainText("0.50");
+  await expect(help).toContainText("大きくする方向だけ");
+  const horizontalOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(horizontalOverflow).toBeLessThanOrEqual(0);
+  await helpButton.click();
+  await expect(help).toBeHidden();
+});
+
+test("表に行が無い項目の「？」は「説明がありません」と出る", async ({ page }) => {
+  // Arrange
+  await routeGuideDocument(page);
+  await openParametersTab(page);
+
+  // Act
+  await page.locator('[data-tuning="w_max-help-button"]').click();
+
+  // Assert
+  await expect(page.locator('[data-tuning="w_max-help"]')).toHaveText("説明がありません");
+});
+
+test("「説明」のタブで文書全体を読め、幅 360 px で横にはみ出さない", async ({ page }) => {
+  // Arrange
+  await routeGuideDocument(page);
+  await page.addInitScript(() => {
+    localStorage.setItem("tsukuchalle-viewer.selectedTab", "guide");
+  });
+
+  // Act
+  await page.goto("/");
+
+  // Assert
+  const content = page.locator('[data-guide="content"]');
+  await expect(content.getByRole("heading", { name: "lightnav の使い方" })).toBeVisible();
+  await expect(content.locator("table").first()).toContainText("inflation_radius_m");
+  const horizontalOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(horizontalOverflow).toBeLessThanOrEqual(0);
 });

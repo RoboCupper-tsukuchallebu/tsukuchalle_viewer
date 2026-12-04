@@ -14,9 +14,11 @@ import {
   type TuningChangeRequest,
   type TuningItem,
 } from "../../control/lightnavTuning.ts";
+import { sharedGuideSource, type GuideSource } from "../../guide/guideSource.ts";
 import { createElement } from "../../layout/dom.ts";
 import type { PanelContext } from "../../layout/panelContext.ts";
 import { LightnavTuningSession } from "./lightnavTuningSession.ts";
+import { createParameterHelpToggle } from "./parameterHelpView.ts";
 
 type ItemView = {
   readonly item: TuningItem;
@@ -31,17 +33,24 @@ function dataElement<Tag extends keyof HTMLElementTagNameMap>(tag: Tag, classNam
   return element;
 }
 
-function createItemView(item: TuningItem, onInput: (item: TuningItem, text: string) => void): { view: ItemView; element: HTMLElement } {
+function createItemView(
+  item: TuningItem,
+  guideSource: GuideSource,
+  onInput: (item: TuningItem, text: string) => void,
+): { view: ItemView; element: HTMLElement } {
   const element = createElement("div", "tuning-item");
   const inputId = `tuning-input-${item.shortName}`;
   const label = createElement("label", "tuning-label", item.label);
+  const help = createParameterHelpToggle(item, guideSource);
+  const titleRow = createElement("div", "tuning-title-row");
   const current = dataElement("p", "tuning-current", item, "current");
   const error = dataElement("p", "tuning-error", item, "error");
   const description = createElement("p", "tuning-description", item.description);
   const constraint = dataElement("p", "tuning-constraint", item, "constraint", constraintText(item));
   let input: HTMLInputElement | undefined;
   if (item.direction === "read-only") {
-    element.append(createElement("h4", "tuning-heading", item.label), current, description, constraint);
+    titleRow.append(createElement("h4", "tuning-heading", item.label), help.button);
+    element.append(titleRow, help.box, current, description, constraint);
   } else {
     input = dataElement("input", "tuning-input", item, "input");
     input.id = inputId;
@@ -57,7 +66,8 @@ function createItemView(item: TuningItem, onInput: (item: TuningItem, text: stri
     input.addEventListener("input", () => {
       onInput(item, input?.value ?? "");
     });
-    element.append(label, current, inputRow, error, description, constraint);
+    titleRow.append(label, help.button);
+    element.append(titleRow, help.box, current, inputRow, error, description, constraint);
   }
   return { view: { item, current, input, error }, element };
 }
@@ -67,7 +77,7 @@ function createItemView(item: TuningItem, onInput: (item: TuningItem, text: stri
  * 障害物を膨らませる幅・避ける線・死角と記憶・waypoint の到達半径を、今の値の表示・入力・確認の画面つきで変える。
  * 範囲や方向の制約を最後に守るのはロボット側のノードで、ここの検査は防護ではない。
  */
-export function mountLightnavTuningSection(container: HTMLElement, context: PanelContext): () => void {
+export function mountLightnavTuningSection(container: HTMLElement, context: PanelContext, guideSource: GuideSource = sharedGuideSource): () => void {
   const writingClient = context.connections.writing;
   /** 触った入力欄の文字。触るまでは今の値に合わせて動く。 */
   const touchedTexts = new Map<string, string>();
@@ -99,7 +109,7 @@ export function mountLightnavTuningSection(container: HTMLElement, context: Pane
     const group = createElement("div", "tuning-group");
     group.append(createElement("h3", undefined, tuningNodeLabels[node]));
     for (const item of itemsOfNode(node)) {
-      const created = createItemView(item, (changedItem, text) => {
+      const created = createItemView(item, guideSource, (changedItem, text) => {
         touchedTexts.set(changedItem.parameterName, text);
         render();
       });
