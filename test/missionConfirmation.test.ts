@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeStart, describeStartChangeFromSent } from "../src/panels/waypoints/missionConfirmation.ts";
+import { describeStart, describeStartChangeFromSent, describeStartDecision } from "../src/panels/waypoints/missionConfirmation.ts";
 
 const point = { x: 0, y: 0, arrival_radius_m: 0 };
 
@@ -21,5 +21,12 @@ describe("describeStartChangeFromSent", () => {
 
   it("前回と違えば、前回と今回の番号（1 始まり）を出す", () => {
     expect(describeStartChangeFromSent({ points: [point, point], startIndex: 0 }, 1)).toEqual(["走り始める点の変更: 前回 1 番目 → 今回 2 番目"]);
+  });
+});
+
+describe("describeStartDecision", () => {
+  it("自動なら理由を、手で選んでいればそう出す", () => {
+    expect(describeStartDecision({ isAutomatic: true, startIndex: 2, isPoseKnown: true, reason: "理由" })).toBe("開始の決め方: 自動。理由");
+    expect(describeStartDecision({ isAutomatic: false })).toBe("開始の決め方: 手で選んだ番号");
   });
 });

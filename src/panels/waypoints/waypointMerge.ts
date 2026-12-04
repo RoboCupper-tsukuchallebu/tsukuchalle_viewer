@@ -98,13 +98,18 @@ function describeMerge({ sourcePhrase, current, incomingCount, mode, plan }: Imp
   return `今の一覧の ${String(current.length)} 点を、${sourcePhrase} ${String(incomingCount)} 点で置き換えます（追記ではありません）。`;
 }
 
+const automaticStartExplanation = "送るときに、ロボットの位置から通過した点を飛ばして決めます";
+
 function describeStartChange(currentStart: StartChoice, plan: ImportPlan, mode: ImportMode): string[] {
-  // 選んでいないまま前に足すときは、足した点から走ることをはっきり出す（規則 A）。
-  if (mode === "prepend" && !currentStart.isChosen) return ["走り始める点: 1 番目（走り始める点を選んでいないので、前に足した点から走ります）"];
   const currentIndex = currentStart.index;
-  if (currentIndex === plan.startIndex) return currentIndex === 0 ? [] : [`走り始める点: ${String(currentIndex + 1)} 番目のまま`];
-  const suffix = mode === "replace" ? "" : "（選んだ点と同じ点）";
-  return [`走り始める点: ${String(currentIndex + 1)} 番目 → ${String(plan.startIndex + 1)} 番目${suffix}`];
+  // 取り込んだあと「自動」になるとき（選んでいない・置き換え）。選んでいないまま前に足すときは、どう決まるかをはっきり出す（規則 A・決定 4）。
+  if (!plan.isStartChosen) {
+    if (currentStart.isChosen) return [`走り始める点: ${String(currentIndex + 1)} 番目 → 自動（${automaticStartExplanation}）`];
+    return mode === "prepend" ? [`走り始める点: 自動（選んでいないので、${automaticStartExplanation}）`] : [];
+  }
+  // ここからは手で選んだ点を、足したあとも指し続けるとき（後ろに足す・前に足す）。
+  if (currentIndex === plan.startIndex) return [`走り始める点: ${String(currentIndex + 1)} 番目のまま（選んだ点）`];
+  return [`走り始める点: ${String(currentIndex + 1)} 番目 → ${String(plan.startIndex + 1)} 番目（選んだ点と同じ点）`];
 }
 
 function describeSeamWarnings(plan: ImportPlan): string[] {

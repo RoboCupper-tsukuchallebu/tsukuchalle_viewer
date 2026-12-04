@@ -292,14 +292,14 @@ describe("読み込み方（置き換え・後ろに足す・前に足す。Issu
     expect(sendGoal).not.toHaveBeenCalled();
   });
 
-  it("前に足す（走り始める点を選んでいない）: 走り始める点は 1 番目（前に足した点）のまま（規則 A）", async () => {
+  it("前に足す（走り始める点を選んでいない）: 走り始める点は自動のまま（規則 A・決定 4）", async () => {
     dispose = mountPanel(container, createContext());
     waypointStore.replaceAll(existingPoints);
     chooseMode("prepend");
 
     const pending = chooseFile(validYaml);
     await vi.waitFor(() => { expect(confirmDialog()).not.toBeNull(); });
-    expect(confirmDialog()?.textContent).toContain("前に足した点から走ります");
+    expect(confirmDialog()?.textContent).toContain("走り始める点: 自動（選んでいないので");
     clickDialog("confirm");
     await pending;
 

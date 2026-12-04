@@ -6,7 +6,8 @@ import type { MountPanel, PanelContext } from "../../layout/panelContext.ts";
 import { waypointStore } from "../../store/waypointStore.ts";
 import { createGamepadImportControl } from "./gamepadImportControl.ts";
 import { createImportModeControl } from "./importModeControl.ts";
-import { confirmMissionSend } from "./missionConfirmation.ts";
+import { chooseAutomaticStart } from "./automaticStart.ts";
+import { confirmMissionSend, type StartDecision } from "./missionConfirmation.ts";
 import { createStartWaypointControl } from "./startWaypointControl.ts";
 import {
   arrivalAction, arrivalActionLabels, behaviorKey, behaviorOf, findGoalProblem, findUnsupportedFeature, findWaypointProblem,
@@ -36,8 +37,11 @@ let latestGoalId: Uint8Array | undefined;
 const resultListeners = new Set<(message: string) => void>();
 /** 最後に mission へ受理された waypoint。一覧がこれと違えば、送り直すまで mission に反映されていない。 */
 let sentPoints: readonly Waypoint[] | undefined;
-/** 最後に mission へ受理された走り始める点（0 始まり）。走り始める点だけを変えても、送り直すまで反映されない。 */
-let sentStartIndex: number | undefined;
+/**
+ * 最後に mission へ受理された走り始める点（0 始まり。実際に送った番号）と、それを自動で決めたか。走り始める点だけを変えても、送り直すまで反映されない。
+ * 自動で送り、今も自動なら、走り始める点は変えていないとみなす（自動のときの store の番号は 0 のままなので、番号では比べない）。
+ */
+let sentStart: { index: number; isAutomatic: boolean } | undefined;
 const sentListeners = new Set<() => void>();
 const unsentChangeNotice = "送信済みの mission には反映されていません。変えた waypoint（走り始める点を含む）は「mission に送信」で送り直したときに反映されます。";
 
@@ -47,7 +51,20 @@ function snapshotOf(points: readonly Waypoint[]): string {
 
 function hasUnsentChange(): boolean {
   if (sentPoints === undefined) return false;
-  return snapshotOf(sentPoints) !== snapshotOf(waypointStore.get()) || sentStartIndex !== waypointStore.startIndex();
+  return snapshotOf(sentPoints) !== snapshotOf(waypointStore.get()) || hasUnsentStartChange();
+}
+
+function hasUnsentStartChange(): boolean {
+  if (sentStart === undefined) return false;
+  if (!waypointStore.isStartChosen()) return !sentStart.isAutomatic;
+  return sentStart.isAutomatic || sentStart.index !== waypointStore.startIndex();
+}
+
+/** 送る走り始める点を決める。手で選んでいなければ、ロボットの今の位置から通過した点を飛ばす（Issue #45 の決定 4）。押した時点で 1 回だけ決める。 */
+function decideStart(points: readonly Waypoint[]): { startIndex: number; decision: StartDecision } {
+  if (waypointStore.isStartChosen()) return { startIndex: waypointStore.startIndex(), decision: { isAutomatic: false } };
+  const automatic = chooseAutomaticStart(points, getRobotPoseInMap());
+  return { startIndex: automatic.startIndex, decision: { isAutomatic: true, ...automatic } };
 }
 
 function setMissionResult(message: string): void {
@@ -238,7 +255,8 @@ async function sendMission(client: MissionClient, context: PanelContext): Promis
   if (!canSend()) return;
   let goal: ReturnType<typeof createGoal>;
   const createdFrom = waypointStore.get();
-  const startIndex = waypointStore.startIndex();
+  // 確認の画面に出した番号と送る番号を同じにするため、ここで決めた番号を最後まで使う。
+  const { startIndex, decision } = decideStart(createdFrom);
   // lightnav が拒否する goal は、確認の画面も出さず、送らずに理由を出す（createGoal も同じ検査で断る）。
   const problem = findGoalProblem(createdFrom, startIndex);
   if (problem !== undefined) {
@@ -251,7 +269,7 @@ async function sendMission(client: MissionClient, context: PanelContext): Promis
     setMissionResult(String(error));
     return;
   }
-  if (!await confirmMissionSend(goal, createdFrom, sentPoints === undefined ? undefined : { points: sentPoints, startIndex: sentStartIndex ?? 0 }, context) || !canSend()) return;
+  if (!await confirmMissionSend(goal, createdFrom, sentPoints === undefined ? undefined : { points: sentPoints, startIndex: sentStart?.index ?? 0 }, context, decision) || !canSend()) return;
   latestGoalId = goal.goal_id.uuid.slice();
   try {
     const response = record(await client.sendGoal(goal));
@@ -261,7 +279,7 @@ async function sendMission(client: MissionClient, context: PanelContext): Promis
       return;
     }
     sentPoints = createdFrom;
-    sentStartIndex = startIndex;
+    sentStart = { index: startIndex, isAutomatic: decision.isAutomatic };
     sentListeners.forEach((listener) => { listener(); });
     setMissionResult("goal を受理しました。結果を待っています");
     const result = record(await client.getResult(goal.goal_id));

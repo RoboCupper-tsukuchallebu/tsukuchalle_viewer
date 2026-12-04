@@ -1,0 +1,70 @@
+import { describe, expect, it } from "vitest";
+import type { RobotPoseInMap } from "../src/panels/3d/robotPose.ts";
+import { chooseAutomaticStart } from "../src/panels/waypoints/automaticStart.ts";
+
+const poseAt = (x: number, y: number): RobotPoseInMap => ({ isAvailable: true, x, y, z: 0, yawRadians: 0 });
+/** x 軸の上に 0, 2, 4, 6 m と並ぶ 4 点。 */
+const straightRoute = [{ x: 0, y: 0 }, { x: 2, y: 0 }, { x: 4, y: 0 }, { x: 6, y: 0 }];
+
+describe("chooseAutomaticStart（通過した点を自動で飛ばす。Issue #45 の決定 4）", () => {
+  it("ロボットの位置が分からなければ 1 番目から走り、その理由を出す", () => {
+    const start = chooseAutomaticStart(straightRoute, { isAvailable: false, reason: "TF が古くなっています" });
+
+    expect(start.startIndex).toBe(0);
+    expect(start.isPoseKnown).toBe(false);
+    expect(start.reason).toBe("ロボットの位置が分からないため、1 番目から走ります（TF が古くなっています）");
+  });
+
+  it("点が無ければ 0", () => {
+    expect(chooseAutomaticStart([], poseAt(0, 0)).startIndex).toBe(0);
+  });
+
+  it("最も近い点がまだ前方（次の点へ向かう向きに通り過ぎていない）なら、その点から", () => {
+    const start = chooseAutomaticStart(straightRoute, poseAt(1.8, 0.5));
+
+    expect(start.startIndex).toBe(1);
+    expect(start.isPoseKnown).toBe(true);
+    expect(start.reason).toBe("ロボットに最も近い点は 2 番目（0.54 m）で、まだ通り過ぎていないため、その点から走ります");
+  });
+
+  it("最も近い点をもう通り過ぎている（次の点への区間に射影すると正）なら、次の点から", () => {
+    const start = chooseAutomaticStart(straightRoute, poseAt(2.3, -0.4));
+
+    expect(start.startIndex).toBe(2);
+    expect(start.reason).toBe("ロボットに最も近い点は 2 番目（0.50 m）で、次の点へ向かう向きにもう通り過ぎているため、3 番目から走ります");
+  });
+
+  it("最も近い点の真横（射影が 0）は、まだ通り過ぎていないとみなす", () => {
+    expect(chooseAutomaticStart(straightRoute, poseAt(2, 0.3)).startIndex).toBe(1);
+  });
+
+  it("最初の点の手前にいれば 1 番目から", () => {
+    expect(chooseAutomaticStart(straightRoute, poseAt(-1, 0)).startIndex).toBe(0);
+  });
+
+  it("最も近い点が最後の点なら、通り過ぎていてもその点から（それより後ろの点は無い）", () => {
+    const start = chooseAutomaticStart(straightRoute, poseAt(7, 0));
+
+    expect(start.startIndex).toBe(3);
+    expect(start.reason).toBe("ロボットに最も近い点は最後の 4 番目（1.00 m）のため、その点から走ります");
+  });
+
+  it("次の点と同じ位置（長さ 0 の区間）なら、通り過ぎたか決められないので、その点から", () => {
+    const duplicated = [{ x: 0, y: 0 }, { x: 2, y: 0 }, { x: 2, y: 0 }, { x: 4, y: 0 }];
+
+    expect(chooseAutomaticStart(duplicated, poseAt(2.2, 0)).startIndex).toBe(1);
+  });
+
+  it("同じ距離の点が複数あれば、番号の小さい点を最も近い点とする", () => {
+    const route = [{ x: 0, y: 0 }, { x: 2, y: 0 }, { x: 0, y: 0 }, { x: -2, y: 0 }];
+
+    expect(chooseAutomaticStart(route, poseAt(0, 1)).startIndex).toBe(0);
+  });
+
+  it("始点と終点が同じ周回のルートでは、出発前でも最後の点が最も近くなり、最後の点から走りうる", () => {
+    const loop = [{ x: 0, y: 0 }, { x: 5, y: 0 }, { x: 5, y: 5 }, { x: 0, y: 0.1 }];
+
+    // 最後の点（0, 0.1）のほうが近いので、最後の点から走る。仕様どおり。確認画面で見て、必要なら手で選び直す。
+    expect(chooseAutomaticStart(loop, poseAt(0, 0.2)).startIndex).toBe(3);
+  });
+});

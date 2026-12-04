@@ -167,4 +167,29 @@ describe("走り始める点（start_index）", () => {
     waypointStore.replaceAll([point(5)], 3);
     expect(waypointStore.startIndex()).toBe(0);
   });
+
+  it("clearStartChoice で「自動」（選んでいない・番号 0）に戻り、選んでいなければ何も知らせない", () => {
+    waypointStore.setStartIndex(2);
+    const listener = vi.fn();
+    const release = waypointStore.subscribe(listener);
+
+    waypointStore.clearStartChoice();
+    waypointStore.clearStartChoice();
+    release();
+
+    expect(waypointStore.isStartChosen()).toBe(false);
+    expect(waypointStore.startIndex()).toBe(0);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it("選んでいない状態から 1 番目（0）を選ぶと、選んだことになり知らせる", () => {
+    const listener = vi.fn();
+    const release = waypointStore.subscribe(listener);
+
+    waypointStore.setStartIndex(0);
+    release();
+
+    expect(waypointStore.isStartChosen()).toBe(true);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
 });
