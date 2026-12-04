@@ -1,9 +1,13 @@
 // 走り始める点を人が選んでいないときの、送るときの既定（Issue #45 の決定 4。ユーザー決定 2026-12-04）。
-// ロボットの今の位置（map）に最も近い点を探し、次の点へ向かう向きにもう通り過ぎていれば次の点、まだなら、その点から走る。
+// ロボットの今の位置（map）に最も近い点を探し、その点をもう通り過ぎていれば次の点、まだなら、その点から走る。
+// 「通り過ぎた」は、入ってくる区間（前の点→その点）と出ていく区間（その点→次の点）の両方の向きに、ロボットがその点より先にいること。
+// 出ていく区間だけで決めると、曲がり角・折り返しの手前にいるのに通り過ぎたとみなし、角の点を飛ばすため（PR #47 のレビュー）。
 import type { Waypoint } from "../../control/missionClient.ts";
 import type { RobotPoseInMap } from "../3d/robotPose.ts";
 
 const distanceDecimalPlaces = 2;
+/** 最も近い点との距離の差がこれ以下なら「ほぼ同じ距離」とみなし、同じ場所を 2 度通るルートの注意を出す。 */
+export const similarDistanceMarginMeters = 1;
 
 type PlanarPoint = Pick<Waypoint, "x" | "y">;
 
@@ -14,40 +18,73 @@ export type AutomaticStart = {
   isPoseKnown: boolean;
   /** 確認画面に出す、その番号にした理由。 */
   reason: string;
+  /**
+   * 最も近い点とほぼ同じ距離にある、隣どうしでない別の点の番号（1 始まり）。
+   * 往復・8 の字・周回など同じ場所を 2 度通るルートでは、別の周の点を選んでいるかもしれないため、確認画面の注意に出す。
+   */
+  similarlyNearPointNumbers: readonly number[];
 };
 
 type NearestPoint = { index: number; distanceMeters: number };
+
+function distanceBetween(point: PlanarPoint, robot: PlanarPoint): number {
+  return Math.hypot(point.x - robot.x, point.y - robot.y);
+}
 
 /** 最も近い点。同じ距離なら番号の小さい点。points は空でないこと。 */
 function findNearestPoint(points: readonly PlanarPoint[], robot: PlanarPoint): NearestPoint {
   let nearest: NearestPoint = { index: 0, distanceMeters: Number.POSITIVE_INFINITY };
   for (const [index, point] of points.entries()) {
-    const distanceMeters = Math.hypot(point.x - robot.x, point.y - robot.y);
+    const distanceMeters = distanceBetween(point, robot);
     if (distanceMeters < nearest.distanceMeters) nearest = { index, distanceMeters };
   }
   return nearest;
 }
 
-/** 点からロボットへの向きを、点から次の点への区間に射影して正なら、もう通り過ぎている。長さ 0 の区間は決められないので通り過ぎていないとする。 */
-function hasPassed(point: PlanarPoint, nextPoint: PlanarPoint, robot: PlanarPoint): boolean {
-  const projection = (robot.x - point.x) * (nextPoint.x - point.x) + (robot.y - point.y) * (nextPoint.y - point.y);
+/** 最も近い点とほぼ同じ距離で、その点にも、その前後の点にも当たらない点の番号（1 始まり）。 */
+function findSimilarlyNearPointNumbers(points: readonly PlanarPoint[], robot: PlanarPoint, nearest: NearestPoint): number[] {
+  const isNeighborOfNearest = (index: number): boolean => Math.abs(index - nearest.index) <= 1;
+  return points.flatMap((point, index) =>
+    !isNeighborOfNearest(index) && distanceBetween(point, robot) - nearest.distanceMeters <= similarDistanceMarginMeters ? [index + 1] : [],
+  );
+}
+
+/** 点からロボットへの向きを、区間の向きに射影した値が正なら、ロボットはその向きに点より先にいる。長さ 0 の区間は 0 になる。 */
+function isAheadAlong(point: PlanarPoint, segmentFrom: PlanarPoint, segmentTo: PlanarPoint, robot: PlanarPoint): boolean {
+  const projection = (robot.x - point.x) * (segmentTo.x - segmentFrom.x) + (robot.y - point.y) * (segmentTo.y - segmentFrom.y);
   return projection > 0;
+}
+
+/**
+ * もう通り過ぎているか。出ていく区間の向きにも、入ってくる区間の向きにも、ロボットが点より先にいれば通り過ぎた。
+ * 1 番目の点には入ってくる区間が無いので、出ていく区間だけで決める。長さ 0 の区間は決められないので、通り過ぎていないとする。
+ */
+function hasPassed(previousPoint: PlanarPoint | undefined, point: PlanarPoint, nextPoint: PlanarPoint, robot: PlanarPoint): boolean {
+  const isAheadOfOutgoing = isAheadAlong(point, point, nextPoint, robot);
+  if (!previousPoint) return isAheadOfOutgoing;
+  return isAheadOfOutgoing && isAheadAlong(point, previousPoint, point, robot);
 }
 
 export function chooseAutomaticStart(points: readonly PlanarPoint[], pose: RobotPoseInMap): AutomaticStart {
   if (!pose.isAvailable) {
-    return { startIndex: 0, isPoseKnown: false, reason: `ロボットの位置が分からないため、1 番目から走ります（${pose.reason}）` };
+    return { startIndex: 0, isPoseKnown: false, reason: `ロボットの位置が分からないため、1 番目から走ります（${pose.reason}）`, similarlyNearPointNumbers: [] };
   }
-  if (points.length === 0) return { startIndex: 0, isPoseKnown: true, reason: "点がありません" };
+  if (points.length === 0) return { startIndex: 0, isPoseKnown: true, reason: "点がありません", similarlyNearPointNumbers: [] };
   const nearest = findNearestPoint(points, pose);
+  const similarlyNearPointNumbers = findSimilarlyNearPointNumbers(points, pose, nearest);
   const nearestText = `ロボットに最も近い点は${nearest.index === points.length - 1 ? "最後の " : " "}${String(nearest.index + 1)} 番目（${nearest.distanceMeters.toFixed(distanceDecimalPlaces)} m）`;
   const nearestPoint = points[nearest.index];
   const nextPoint = points[nearest.index + 1];
   if (!nearestPoint || !nextPoint) {
-    return { startIndex: nearest.index, isPoseKnown: true, reason: `${nearestText}のため、その点から走ります` };
+    return { startIndex: nearest.index, isPoseKnown: true, reason: `${nearestText}のため、その点から走ります`, similarlyNearPointNumbers };
   }
-  if (hasPassed(nearestPoint, nextPoint, pose)) {
-    return { startIndex: nearest.index + 1, isPoseKnown: true, reason: `${nearestText}で、次の点へ向かう向きにもう通り過ぎているため、${String(nearest.index + 2)} 番目から走ります` };
+  if (hasPassed(points[nearest.index - 1], nearestPoint, nextPoint, pose)) {
+    return {
+      startIndex: nearest.index + 1,
+      isPoseKnown: true,
+      reason: `${nearestText}で、もう通り過ぎているため、${String(nearest.index + 2)} 番目から走ります`,
+      similarlyNearPointNumbers,
+    };
   }
-  return { startIndex: nearest.index, isPoseKnown: true, reason: `${nearestText}で、まだ通り過ぎていないため、その点から走ります` };
+  return { startIndex: nearest.index, isPoseKnown: true, reason: `${nearestText}で、まだ通り過ぎていないため、その点から走ります`, similarlyNearPointNumbers };
 }

@@ -148,7 +148,7 @@ describe("Waypoints パネルの「この番号の点から走る」", () => {
     releasePose();
 
     expect(dialogText).toContain("開始: 3 番目から（1〜2 番目の 2 点を飛ばします）");
-    expect(dialogText).toContain("開始の決め方: 自動。ロボットに最も近い点は 2 番目（0.50 m）で、次の点へ向かう向きにもう通り過ぎているため、3 番目から走ります");
+    expect(dialogText).toContain("開始の決め方: 自動。ロボットに最も近い点は 2 番目（0.50 m）で、もう通り過ぎているため、3 番目から走ります");
     expect(decodeGoal(sentGoals[0]).start_index).toBe(2);
     expect(waypointStore.isStartChosen()).toBe(false);
     expect(startSelect(container).value).toBe("auto");

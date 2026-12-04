@@ -26,11 +26,24 @@ export function describeStartDecision(decision: StartDecision): string {
   return decision.isAutomatic ? `開始の決め方: 自動。${decision.reason}` : "開始の決め方: 手で選んだ番号";
 }
 
+/**
+ * 自動で決めたとき、最も近い点とほぼ同じ距離に別の点があれば、その注意。
+ * 往復・8 の字・周回など同じ場所を 2 度通るルートでは、別の周の点を選び、走り終えた区間を走り直すことがあるため。
+ */
+export function describeSimilarlyNearWarning(decision: StartDecision): string[] {
+  if (!decision.isAutomatic || decision.similarlyNearPointNumbers.length === 0) return [];
+  const numbersText = decision.similarlyNearPointNumbers.map((number) => `${String(number)} 番目`).join("・");
+  return [
+    `ロボットの近くに、ほぼ同じ距離の別の点（${numbersText}）があります。同じ場所を 2 度通るルートでは、別の周の点を選んでいるかもしれません。開始の番号を確かめ、違っていれば取り消して番号を選んでください。`,
+  ];
+}
+
 function collectWarnings(context: PanelContext, startIndex: number, localization: unknown, decision: StartDecision): string[] {
   const currentIndex = missionFeedback(context.topicStore.get(`${actionRoot}/feedback`)?.value)["current_waypoint_index"];
   const currentText = typeof currentIndex === "number" ? `（現在 ${String(currentIndex + 1)} 番目）` : "";
   const warnings = [`実行中の mission ${currentText}は打ち切られ、新しい goal に置き換えられます（preempt）。`];
   if (decision.isAutomatic && !decision.isPoseKnown) warnings.push("ロボットの位置が分からないので、通過した点を飛ばせません。1 番目から走ります。必要なら番号を選んでください。");
+  warnings.push(...describeSimilarlyNearWarning(decision));
   if (startIndex > 0) warnings.push(`途中の ${String(startIndex + 1)} 番目の点から走ります。それより前の ${String(startIndex)} 点には行きません。`);
   const localizationAge = context.topicStore.ageMs(topicNames.localizationStatus);
   if (localization !== 1 || localizationAge === undefined || localizationAge > staleThresholdMs.status) {

@@ -27,11 +27,11 @@ describe("chooseAutomaticStart（通過した点を自動で飛ばす。Issue #4
     expect(start.reason).toBe("ロボットに最も近い点は 2 番目（0.54 m）で、まだ通り過ぎていないため、その点から走ります");
   });
 
-  it("最も近い点をもう通り過ぎている（次の点への区間に射影すると正）なら、次の点から", () => {
+  it("最も近い点をもう通り過ぎている（入ってくる区間にも出ていく区間にも射影すると正）なら、次の点から", () => {
     const start = chooseAutomaticStart(straightRoute, poseAt(2.3, -0.4));
 
     expect(start.startIndex).toBe(2);
-    expect(start.reason).toBe("ロボットに最も近い点は 2 番目（0.50 m）で、次の点へ向かう向きにもう通り過ぎているため、3 番目から走ります");
+    expect(start.reason).toBe("ロボットに最も近い点は 2 番目（0.50 m）で、もう通り過ぎているため、3 番目から走ります");
   });
 
   it("最も近い点の真横（射影が 0）は、まだ通り過ぎていないとみなす", () => {
@@ -61,10 +61,81 @@ describe("chooseAutomaticStart（通過した点を自動で飛ばす。Issue #4
     expect(chooseAutomaticStart(route, poseAt(0, 1)).startIndex).toBe(0);
   });
 
-  it("始点と終点が同じ周回のルートでは、出発前でも最後の点が最も近くなり、最後の点から走りうる", () => {
+  it("始点と終点が同じ周回のルートでは、出発前でも最後の点が最も近くなり、最後の点から走りうる。ほぼ同じ距離の 1 番目を注意に出す", () => {
     const loop = [{ x: 0, y: 0 }, { x: 5, y: 0 }, { x: 5, y: 5 }, { x: 0, y: 0.1 }];
 
     // 最後の点（0, 0.1）のほうが近いので、最後の点から走る。仕様どおり。確認画面で見て、必要なら手で選び直す。
-    expect(chooseAutomaticStart(loop, poseAt(0, 0.2)).startIndex).toBe(3);
+    const start = chooseAutomaticStart(loop, poseAt(0, 0.2));
+
+    expect(start.startIndex).toBe(3);
+    expect(start.similarlyNearPointNumbers).toEqual([1]);
+  });
+
+  describe("曲がり角・折り返し（出ていく区間だけでなく、入ってくる区間でも通り過ぎたかを見る）", () => {
+    it("折り返しの手前（入ってくる区間の上で角に近づいている途中）なら、角の点を飛ばさない", () => {
+      const reversal = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 0, y: 1 }];
+
+      const start = chooseAutomaticStart(reversal, poseAt(6, 0));
+
+      expect(start.startIndex).toBe(1);
+      expect(start.reason).toBe("ロボットに最も近い点は 2 番目（4.00 m）で、まだ通り過ぎていないため、その点から走ります");
+    });
+
+    it("直角の角の 2 m 手前なら、角の点を飛ばさない（角を斜めに切らない）", () => {
+      const rightAngle = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }];
+
+      expect(chooseAutomaticStart(rightAngle, poseAt(8, 0.3)).startIndex).toBe(1);
+    });
+
+    it("直角の角を曲がり終えて出ていく区間に入っていれば、次の点から", () => {
+      const rightAngle = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }];
+
+      expect(chooseAutomaticStart(rightAngle, poseAt(10.2, 1)).startIndex).toBe(2);
+    });
+
+    it("折り返しを過ぎて戻り始めていても、入ってくる区間の向きにまだ角より手前なら、角の点から（安全側。通り過ぎたと決められない）", () => {
+      const reversal = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 0, y: 1 }];
+
+      expect(chooseAutomaticStart(reversal, poseAt(9, 0.2)).startIndex).toBe(1);
+    });
+
+    it("鈍角に曲がる角でも、手前にいれば角の点から、角の先にいれば次の点から", () => {
+      const obtuse = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 20, y: 5 }];
+
+      expect(chooseAutomaticStart(obtuse, poseAt(9, 0.5)).startIndex).toBe(1);
+      expect(chooseAutomaticStart(obtuse, poseAt(11, 0.4)).startIndex).toBe(2);
+    });
+  });
+
+  describe("同じ場所を 2 度通るルート（ほぼ同じ距離の別の点を注意に出す）", () => {
+    const outAndBack = [{ x: 0, y: 0 }, { x: 5, y: 0 }, { x: 10, y: 0 }, { x: 5, y: 0 }, { x: 0, y: 0 }];
+
+    it("往復の復路にいても、番号の小さい往路の点を選ぶ。同じ距離の復路の点を注意に出す", () => {
+      const start = chooseAutomaticStart(outAndBack, poseAt(4, 0));
+
+      // 最も近い点だけで決めるので往路の 2 番目から走る（仕様の範囲。注意で人に確かめてもらう）。
+      expect(start.startIndex).toBe(1);
+      expect(start.similarlyNearPointNumbers).toEqual([4]);
+    });
+
+    it("隣どうしの点は、ほぼ同じ距離でも注意に出さない（ふつうの一本道）", () => {
+      expect(chooseAutomaticStart(straightRoute, poseAt(3, 0)).similarlyNearPointNumbers).toEqual([]);
+    });
+
+    it("距離の差が 1 m を超える点は注意に出さない", () => {
+      const route = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 20, y: 0 }, { x: 2.5, y: 0 }];
+
+      expect(chooseAutomaticStart(route, poseAt(0, 0)).similarlyNearPointNumbers).toEqual([]);
+    });
+
+    it("距離の差がちょうど 1 m の点は注意に出す", () => {
+      const route = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 20, y: 0 }, { x: 2, y: 0 }];
+
+      expect(chooseAutomaticStart(route, poseAt(0.5, 0)).similarlyNearPointNumbers).toEqual([4]);
+    });
+
+    it("ロボットの位置が分からなければ注意に出す点は無い", () => {
+      expect(chooseAutomaticStart(outAndBack, { isAvailable: false, reason: "TF がありません" }).similarlyNearPointNumbers).toEqual([]);
+    });
   });
 });
