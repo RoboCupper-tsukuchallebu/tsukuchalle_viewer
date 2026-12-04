@@ -6,7 +6,10 @@ import type { Waypoint } from "../../control/missionClient.ts";
 import type { RobotPoseInMap } from "../3d/robotPose.ts";
 
 const distanceDecimalPlaces = 2;
-/** 最も近い点との距離の差がこれ以下なら「ほぼ同じ距離」とみなし、同じ場所を 2 度通るルートの注意を出す。 */
+/**
+ * 最も近い点との距離の差がこれ以下なら「ほぼ同じ距離」とみなし、同じ場所を 2 度通るルートの注意を出す。
+ * ルートに沿った道のりが、ロボットを経由した距離よりこれ以上長いときだけ「遠回り」とみなす（一本道で出さないため）。
+ */
 export const similarDistanceMarginMeters = 1;
 
 type PlanarPoint = Pick<Waypoint, "x" | "y">;
@@ -19,7 +22,7 @@ export type AutomaticStart = {
   /** 確認画面に出す、その番号にした理由。 */
   reason: string;
   /**
-   * 最も近い点とほぼ同じ距離にある、隣どうしでない別の点の番号（1 始まり）。
+   * 最も近い点とほぼ同じ距離にあり、ルートに沿うと遠回りになる別の点の番号（1 始まり）。
    * 往復・8 の字・周回など同じ場所を 2 度通るルートでは、別の周の点を選んでいるかもしれないため、確認画面の注意に出す。
    */
   similarlyNearPointNumbers: readonly number[];
@@ -41,12 +44,31 @@ function findNearestPoint(points: readonly PlanarPoint[], robot: PlanarPoint): N
   return nearest;
 }
 
-/** 最も近い点とほぼ同じ距離で、その点にも、その前後の点にも当たらない点の番号（1 始まり）。 */
+/** ルートに沿って、点 fromIndex から点 toIndex までの道のり（区間の長さの和）。 */
+function routeLengthBetween(points: readonly PlanarPoint[], fromIndex: number, toIndex: number): number {
+  const firstIndex = Math.min(fromIndex, toIndex);
+  const lastIndex = Math.max(fromIndex, toIndex);
+  let lengthMeters = 0;
+  for (let index = firstIndex; index < lastIndex; index += 1) {
+    const point = points[index];
+    const nextPoint = points[index + 1];
+    if (point && nextPoint) lengthMeters += distanceBetween(point, nextPoint);
+  }
+  return lengthMeters;
+}
+
+/**
+ * 最も近い点とほぼ同じ距離にあり、しかもルートに沿うと遠回りになる（いったん離れて戻ってくる）点の番号（1 始まり）。
+ * ロボットの前後を素直に通る一本道なら、2 点の間の道のりはロボットを経由した距離（d_i + d_j）とほぼ同じなので出さない。
+ * 往復・8 の字・周回では道のりがそれより十分長いので出す。
+ */
 function findSimilarlyNearPointNumbers(points: readonly PlanarPoint[], robot: PlanarPoint, nearest: NearestPoint): number[] {
-  const isNeighborOfNearest = (index: number): boolean => Math.abs(index - nearest.index) <= 1;
-  return points.flatMap((point, index) =>
-    !isNeighborOfNearest(index) && distanceBetween(point, robot) - nearest.distanceMeters <= similarDistanceMarginMeters ? [index + 1] : [],
-  );
+  return points.flatMap((point, index) => {
+    const distanceMeters = distanceBetween(point, robot);
+    const isSimilarDistance = distanceMeters - nearest.distanceMeters <= similarDistanceMarginMeters;
+    const isDetour = routeLengthBetween(points, nearest.index, index) > nearest.distanceMeters + distanceMeters + similarDistanceMarginMeters;
+    return isSimilarDistance && isDetour ? [index + 1] : [];
+  });
 }
 
 /** 点からロボットへの向きを、区間の向きに射影した値が正なら、ロボットはその向きに点より先にいる。長さ 0 の区間は 0 になる。 */

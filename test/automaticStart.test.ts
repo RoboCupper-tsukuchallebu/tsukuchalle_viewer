@@ -122,6 +122,23 @@ describe("chooseAutomaticStart（通過した点を自動で飛ばす。Issue #4
       expect(chooseAutomaticStart(straightRoute, poseAt(3, 0)).similarlyNearPointNumbers).toEqual([]);
     });
 
+    it.each([
+      ["0.5 m 間隔で点の上", 0.5, 1.0],
+      ["0.5 m 間隔で点の間", 0.5, 1.25],
+      ["1 m 間隔で点の上", 1, 2],
+      ["1 m 間隔で点の間", 1, 1.5],
+    ])("点の間隔が狭い一本道でも注意に出さない（%s）", (_label, spacingMeters, robotX) => {
+      const denseRoute = Array.from({ length: 9 }, (_unused, index) => ({ x: index * spacingMeters, y: 0 }));
+
+      expect(chooseAutomaticStart(denseRoute, poseAt(robotX, 0.1)).similarlyNearPointNumbers).toEqual([]);
+    });
+
+    it("8 の字で 2 周目の交差点付近にいれば、1 周目の交差点の点を注意に出す", () => {
+      const figureEight = [{ x: 0, y: 0 }, { x: 5, y: 5 }, { x: 10, y: 0 }, { x: 5, y: -5 }, { x: 0, y: 0 }, { x: -5, y: 5 }, { x: -10, y: 0 }, { x: -5, y: -5 }, { x: 0, y: 0.1 }];
+
+      expect(chooseAutomaticStart(figureEight, poseAt(0, 0.3)).similarlyNearPointNumbers).toEqual([1, 5]);
+    });
+
     it("距離の差が 1 m を超える点は注意に出さない", () => {
       const route = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 20, y: 0 }, { x: 2.5, y: 0 }];
 
