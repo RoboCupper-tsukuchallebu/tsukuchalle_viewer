@@ -4,13 +4,13 @@ type WaypointBehaviorPatch = Partial<Pick<Waypoint, "arrival_action" | "wait_s" 
 
 let points: Waypoint[] = [];
 /**
- * 走り始める点の番号（0 始まり。FollowWaypoints の start_index）。既定は 0（最初の点から）。
+ * 人が選んだ走り始める点の番号（0 始まり。FollowWaypoints の start_index）。選んでいなければ 0 で、送るときに自動で決める（automaticStart.ts）。
  * 一覧を変えても同じ点を指すようについていく（前の点を消す・並べ替え。並べ替えは人が選んだときだけで、選んでいなければ 0）。その点を消したときと、丸ごと置き換えたときは 0 に戻る。
  */
 let startIndex = 0;
 /**
  * 走り始める点を人が選んだか（Issue #45 の規則 A）。選んでいれば、前に足しても同じ点を指すように番号をずらす。
- * 選んでいなければ、前に足したとき・並べ替えたときは 0（新しい 1 番目から）にする（「通過した点を自動で飛ばす」決め方に任せる。その決め方は未実装）。
+ * 選んでいなければ、前に足したとき・並べ替えたときも 0 のまま（送るときに「通過した点を自動で飛ばす」決め方で決める。Issue #45 の決定 4）。
  * 1 番目を選び直したときも「選んだ」とみなす。その点を消したとき・丸ごと置き換えたとき・範囲外で 0 に戻したときは、選んでいないに戻す。
  */
 let isStartChosen = false;
@@ -87,6 +87,11 @@ export const waypointStore = {
     if (points.length === 0 || !isValidStartIndex(index, points.length)) return;
     if (index === startIndex && isStartChosen) return;
     update(points, index, true);
+  },
+  /** 人が選んだ印を外し、「自動」（送るときに通過した点を飛ばして決める）に戻す。番号は 0 にする。 */
+  clearStartChoice: (): void => {
+    if (!isStartChosen) return;
+    update(points, 0, false);
   },
   subscribe: (listener: () => void): (() => void) => {
     listeners.add(listener);

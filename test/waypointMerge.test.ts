@@ -113,18 +113,18 @@ describe("describeImportConfirmation", () => {
     expect(request.confirmLabel).toBe("前に足す");
   });
 
-  it("走り始める点の変わり方を出す（前に足すとずれる・置き換えると 1 番目に戻る）", () => {
+  it("走り始める点の変わり方を出す（前に足すとずれる・置き換えると自動に戻る）", () => {
     const prepend = describeImportConfirmation({ title: "t", sourcePhrase: "x の", current, currentStart: chosen(1), incomingCount: 2, mode: "prepend", plan: planImport(current, chosen(1), incoming, "prepend") });
     const replace = describeImportConfirmation({ title: "t", sourcePhrase: "x の", current, currentStart: chosen(1), incomingCount: 2, mode: "replace", plan: planImport(current, chosen(1), incoming, "replace") });
 
     expect(text(prepend)).toContain("走り始める点: 2 番目 → 4 番目（選んだ点と同じ点）");
-    expect(text(replace)).toContain("走り始める点: 2 番目 → 1 番目");
+    expect(text(replace)).toContain("走り始める点: 2 番目 → 自動（送るときに、ロボットの位置から通過した点を飛ばして決めます）");
   });
 
-  it("走り始める点を選んでいないまま前に足すと、前に足した点から走ることを出す（規則 A）", () => {
+  it("走り始める点を選んでいないまま前に足すと、送るときに自動で決めることを出す（規則 A・決定 4）", () => {
     const request = describeImportConfirmation({ title: "t", sourcePhrase: "x の", current, currentStart: notChosen, incomingCount: 2, mode: "prepend", plan: planImport(current, notChosen, incoming, "prepend") });
 
-    expect(text(request)).toContain("走り始める点: 1 番目（走り始める点を選んでいないので、前に足した点から走ります）");
+    expect(text(request)).toContain("走り始める点: 自動（選んでいないので、送るときに、ロボットの位置から通過した点を飛ばして決めます）");
   });
 
   it("途中の点になる最後の「通過」の点を注意として出す", () => {
