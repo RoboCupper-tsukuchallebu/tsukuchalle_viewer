@@ -89,7 +89,8 @@ export class MissionClient {
     return parseInitialPoseResponse(await this.call(setInitialPoseServiceName, request, setInitialPoseTimeoutMs, true));
   }
 
-  trigger(name: "pause" | "resume") {
+  /** std_srvs/Trigger の mission のサービス。要求は欄が無く、応答は success と message。 */
+  trigger(name: "pause" | "resume" | "resume_manual") {
     return this.call(`/lightnav/mission/${name}`, {}, serviceTimeoutMs);
   }
 }

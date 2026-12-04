@@ -19,10 +19,13 @@ describe("mission requests", () => {
     const goal = createGoal([{ x: 1, y: 2, arrival_radius_m: 0, arrival_action: 1, align_heading: true, heading_rad: 1.5 }, { x: 3, y: 4, arrival_radius_m: 0 }]);
     expect(goal.goal.waypoints.map((point) => [point.arrival_action, point.align_heading, point.heading_rad])).toEqual([[1, true, 1.5], [0, false, 0]]);
   });
-  test("lightnav が拒否する goal は、作らずに理由を出す（範囲外の待ち秒・通過と向き合わせ・MANUAL・profile）", () => {
+  test("手動区間（MANUAL）は goal に入る（lightnav の PR #135 のあと）", () => {
+    const goal = createGoal([{ x: 1, y: 2, arrival_radius_m: 0, arrival_action: 4 }, { x: 3, y: 4, arrival_radius_m: 0 }]);
+    expect(goal.goal.waypoints.map((point) => point.arrival_action)).toEqual([4, 0]);
+  });
+  test("lightnav が拒否する goal は、作らずに理由を出す（範囲外の待ち秒・通過と向き合わせ・profile）", () => {
     expect(() => createGoal([{ x: 0, y: 0, arrival_radius_m: 0, arrival_action: 2, wait_s: 601 }])).toThrow(/1 番目: wait_s/);
     expect(() => createGoal([{ x: 0, y: 0, arrival_radius_m: 0, align_heading: true, heading_rad: 1 }])).toThrow(/両立しません/);
-    expect(() => createGoal([{ x: 0, y: 0, arrival_radius_m: 0, arrival_action: 4 }])).toThrow(/MANUAL/);
     expect(() => createGoal([{ x: 0, y: 0, arrival_radius_m: 0, profile: "narrow" }])).toThrow(/profile/);
   });
   test("空と不正な値は拒否する", () => {

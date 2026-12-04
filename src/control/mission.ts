@@ -71,7 +71,8 @@ function subscribeFeedback(topicStore: TopicStore | undefined, setPaused: (value
     const state = missionFeedback(entry.value)["state"];
     if (state === "PAUSED") {
       setPaused(true);
-    } else if (state === "FOLLOWING" || state === "PLANNING" || state === "IDLE") {
+    } else if (state === "FOLLOWING" || state === "PLANNING" || state === "IDLE" || state === "MANUAL") {
+      // MANUAL は一時停止ではない（PAUSED から MANUAL の点に入ることもある）。ここで「再開」を出すと、手動区間を抜ける操作になってしまう。
       setPaused(false);
     }
   });

@@ -16,4 +16,4 @@ docker run --rm -v "$PWD:/work" ros:jazzy bash -lc '
 
 生成した JSON を `test/fixtures/missionCdr.json` にコピーします。bridge から採取した message data は含まれていません。
 
-生成に使った lightweight-nav-stack のリビジョン: `02459ca2d8a4c1586ee57d03a0569307c0fddadf`（Waypoint に到着時の行動の欄が入った PR #131 のマージ）。その後の PR #132（向き合わせ、develop の `c200e97`）で `Waypoint.msg` と `FollowWaypoints.action` が変わったのはコメントだけで、欄の名前・型・順序は同じなので、バイト列は作り直していません。生成は、手元の Docker の ROS 2 Jazzy（aarch64）で行いました。
+生成に使った lightweight-nav-stack のリビジョン: `02459ca2d8a4c1586ee57d03a0569307c0fddadf`（Waypoint に到着時の行動の欄が入った PR #131 のマージ）。その後の PR #132（向き合わせ、develop の `c200e97`）と PR #135（手動区間、develop の `a6078ea`）で `Waypoint.msg` と `FollowWaypoints.action` が変わったのはコメントだけで、欄の名前・型・順序は同じなので、バイト列は作り直していません。生成は、手元の Docker の ROS 2 Jazzy（aarch64）で行いました。

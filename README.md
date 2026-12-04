@@ -183,15 +183,19 @@ waypoints:
 
 #### 点ごとの到着時の行動（lightnav の Issue #108）
 
-一覧の各点に、「到着時」（通過・止まる・待つ・一時停止）、「待つ秒」（0〜600。「待つ」のときだけ入力できます）、「向きを合わせる」と「向き °」（度で入力し、rad で送ります。3D に向きの矢印を出します）を設定できます。何も設定しない点は、これまでどおりの動き（中間点は通過、最後の点は止まる）です。
+一覧の各点に、「到着時」（通過・止まる・待つ・一時停止・手動区間）、「待つ秒」（0〜600。「待つ」のときだけ入力できます）、「向きを合わせる」と「向き °」（度で入力し、rad で送ります。3D に向きの矢印を出します）を設定できます。何も設定しない点は、これまでどおりの動き（中間点は通過、最後の点は止まる）です。
 
-- 意味は lightnav の `Waypoint.msg` と `lightnav_mission` の README に合わせています。通過 = 止まらず次の区間へ、止まる = 止まってすぐ次へ、待つ = 止まって `wait_s` 秒待つ、一時停止 = 止まって PAUSED（既存の「再開」で次へ）。**最後の点の「通過」は、lightnav では「止まる」として動きます**（送信の確認画面にも出します）。
+- 意味は lightnav の `Waypoint.msg` と `lightnav_mission` の README に合わせています。通過 = 止まらず次の区間へ、止まる = 止まってすぐ次へ、待つ = 止まって `wait_s` 秒待つ、一時停止 = 止まって PAUSED（既存の「再開」で次へ）、手動区間 = 止まって MANUAL（下を参照）。**最後の点の「通過」は、lightnav では「止まる」として動きます**（送信の確認画面にも出します）。
 - 送る前に、lightnav の `find_waypoint_problem` と `find_unsupported_feature` と同じ検査をします。不正な点（待つ秒数が範囲外、通過と向き合わせの組み合わせなど）があると、確認の画面も出さず、送らずに理由（何番目か）を出します。
 - **向き合わせ（`align_heading`）は送れます**（lightnav の PR #132 のあと）。点に着いて止まったら、lightnav の controller がその場で回って `heading_rad`（map 座標系、rad）に向き合い、それから次の行動（待つ・一時停止・次の区間）へ進みます。**向きが合うまで回り続け、時間切れはありません**。障害物で止まっていても勝手に次へ進まず、feedback の `state` は `ALIGNING` のままです。通過と向き合わせの組み合わせは、最後の点でも lightnav が拒否するので、ビューアも送らずに理由を出します。PR #132 より前の lightnav に向き合わせの点を送ると、lightnav が goal を拒否します（`align_heading` の欄は型にあるので、ビューアでは気づけません。lightnav を先に更新してください）。
-- MANUAL（手動区間）と `profile` は lightnav がまだ拒否するので、選択肢には出していません。YAML から読んだ点にあれば、一覧に表示して、送れない旨を出します。
+- **手動区間（`arrival_action` = MANUAL）は送れます**（lightnav の PR #135 のあと）。点に着いて止まると、mission は `MANUAL` になって経路を出さず、人がパッド（A を押しながら）で動かします。自動に戻すのはパッドの X か、Waypoints タブの「手動区間から自動に戻る」ボタンです（どちらも `/lightnav/mission/resume_manual`。今の位置から次の点へ計画し直して**ロボットが自分で走り出す**）。
+  - ボタンは feedback の `state` が `MANUAL` のときだけ出し、書き込みのスイッチが有効で書き込み用の接続があるときだけ押せます。押すと確認の画面を出し、確認の間に `MANUAL` を抜けた・スイッチを切ったときは送りません。mission が断ったとき（自己位置が `LOST`・`INPUT_STALE`・`INITIALIZING`、姿勢が古いなど）は、理由をボタンの下に出します。
+  - 状態の表示は「MANUAL（手動区間。パッドの X で自動に戻ります）」です。`MANUAL` の間は上部バーのボタンを「一時停止」のままにします（`MANUAL` の一時停止は mission が断ります。上部バーの「再開」でも mission は手動区間を抜けますが、ビューアでは専用のボタンを使います）。
+  - 書き込み用 bridge の許可リストに `/lightnav/mission/resume_manual` が要ります（tsukuchalle_description の `config/foxglove_bridge_write.yaml`）。許可が無いと、ボタンを押したとき「サービスまたは型がありません」と出ます。
+- `profile` は lightnav がまだ拒否するので、選択肢には出していません。YAML から読んだ点にあれば、一覧に表示して、送れない旨を出します。
 - goal は `lightnav_msgs/Waypoint` の全欄（`profile`・`arrival_action`・`wait_s`・`align_heading`・`heading_rad` を含む）で組みます。bridge が広告した Waypoint の型に、これらの欄が無い（古い lightnav）と、欄が黙って落ちて「通過」で走るのを避けるため、送らずに断ります（lightnav を更新してください）。型との一致は `test/fixtures/missionCdr.json`（lightnav の PR #131 のあとの型で rclpy が作ったバイト列。PR #132 は Waypoint の欄を変えず、コメントだけなので作り直していません）と `test/fixtures/bridgeMissionSchemas.ts` で固定しています。
 - **デプロイの順番**: 送信の照合を厳密にしたので、古い lightnav（Issue #108 の PR #131 より前）につなぐと、既定の点だけの goal も含めて送れません（理由は画面に出ます）。lightnav を先に（または同時に）更新してください。
-- 書き込み用 bridge の許可リスト（tsukuchalle_description の `config/foxglove_bridge_write.yaml`）は、サービスの名前（`send_goal`・`cancel_goal`・`get_result`・`pause`・`resume`）で許可していて、Waypoint の欄には依存しないので、変更は要りません。
+- 書き込み用 bridge の許可リスト（tsukuchalle_description の `config/foxglove_bridge_write.yaml`）は、サービスの名前（`send_goal`・`cancel_goal`・`get_result`・`pause`・`resume`、手動区間のボタンには `resume_manual`）で許可していて、Waypoint の欄には依存しません。
 - YAML は YAML 1.2 として読みます（`yaml` の既定）。lightnav の PyYAML は YAML 1.1 なので、同じ文字でも値が違うことがあります（たとえば `x: 010` は、YAML 1.2 では 10、PyYAML では 8 進数の 8）。取り込んだ点はそのまま送れるので、送ったときに位置が変わらないよう、両方で同じ値になる書き方だけを受けます。`yaml.safe_dump` が書いたファイル（`1.0e-07` などを含む）は、すべて読めます。
   - 数の欄（`x`・`y`・`arrival_radius_m`・`wait_s`・`heading_rad`・`yaw`・`stamp`・`position_std_m`）は、10 進の書き方だけ: `3`、`-2`、`+3`、`1.5`、`1.0e-07`。0 で始まる整数（`010`）、`0x`・`0o`・`0b`、`_` や `:` を含む数、小数点の無い指数（`1e-7`）、指数の符号の無いもの（`1.0e7`）、`.5`・`-.5`・`1.` は断ります（PyYAML では値が違うか、文字列になるか、確かめていない形です）。別名（`*a`）の数も断ります。
   - `arrival_action` の数は整数の書き方だけ（`2.0` は PyYAML では小数なので lightnav が断ります）。名前（`wait` など）はこれまでどおりです。

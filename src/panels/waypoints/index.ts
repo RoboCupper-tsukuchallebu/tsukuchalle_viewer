@@ -2,6 +2,7 @@ import { ArrowHelper, BufferGeometry, Float32BufferAttribute, Group, Line, LineB
 import { staleThresholdMs, topicNames } from "../../config.ts";
 import { requestConfirmation } from "../../control/confirmDialog.ts";
 import { actionRoot, createGoal, MissionClient, record, type Waypoint } from "../../control/missionClient.ts";
+import { createManualResumeControl } from "../../control/manualResume.ts";
 import { missionFeedback, missionResultText, missionFeedbackText, missionStatusText } from "../../control/missionResultText.ts";
 import type { MountPanel, PanelContext } from "../../layout/panelContext.ts";
 import { waypointStore } from "../../store/waypointStore.ts";
@@ -104,7 +105,7 @@ function makeLabeledControl(labelText: string, control: HTMLElement): HTMLLabelE
   return label;
 }
 
-/** 点ごとの到着時の行動（Issue #108）。MANUAL と profile は lightnav がまだ拒否するので選べず、YAML から読んだ点の表示にだけ出す。 */
+/** 点ごとの到着時の行動（Issue #108）。profile は lightnav がまだ拒否するので選べず、YAML から読んだ点の表示にだけ出す。 */
 function makeBehaviorControls(point: Waypoint, index: number): HTMLDivElement {
   const behavior = behaviorOf(point);
   const container = document.createElement("div");
@@ -316,7 +317,8 @@ export const mountPanel: MountPanel = (container, context) => {
   const previousStatus = context.topicStore.get(`${actionRoot}/status`);
   if (previousFeedback) feedback.textContent = missionFeedbackText(previousFeedback.value);
   if (previousStatus) status.textContent = missionStatusText(previousStatus.value);
-  container.append(heading, hint, gamepadImport.element, fileControl.element, importControl.element, list, unsentNotice, send, result, feedback, status);
+  const manualResume = createManualResumeControl(context);
+  container.append(heading, hint, gamepadImport.element, fileControl.element, importControl.element, list, unsentNotice, send, result, feedback, manualResume.element, status);
   const overlay = new Group();
   const releaseOverlay = addOverlay(overlay);
   const renderNotice = () => {
@@ -353,6 +355,7 @@ export const mountPanel: MountPanel = (container, context) => {
   return () => {
     releases.forEach((release) => { release(); });
     gamepadImport.dispose();
+    manualResume.dispose();
     fileControl.dispose();
     importControl.dispose();
     clearOverlay(overlay);

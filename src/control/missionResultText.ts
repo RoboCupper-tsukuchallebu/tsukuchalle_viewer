@@ -27,11 +27,13 @@ export function missionFeedback(value: unknown): Record<string, unknown> {
  * feedback の state（lightnav の mission_logic.MissionState）のうち、画面で意味を添えるもの。
  * ALIGNING は、到着した点で controller がその場で回って向き合わせをしている間の状態（lightnav の PR #132）。
  * 向きが合うまで回り続け、時間切れは無い。障害物で止まっていても ALIGNING のままで、理由は follow_state に出る。
+ * MANUAL は手動区間（lightnav の PR #135）。mission は経路を出さず、人がパッドで動かす。X（resume_manual）で次の点へ自動に戻る。
  */
 const stateDescriptions: Readonly<Record<string, string>> = {
   PAUSED: "一時停止中",
   WAITING: "到着した点で待機中",
   ALIGNING: "到着した点で向きを合わせています",
+  MANUAL: "手動区間。パッドの X で自動に戻ります",
 };
 
 function describeState(state: string): string {

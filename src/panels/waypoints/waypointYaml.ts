@@ -199,7 +199,7 @@ function firstLine(message: string): string {
 
 /**
  * lightnav の waypoint の YAML を、一覧の点にする（lightnav の parse_waypoints_document に合わせた検査。数と profile は PyYAML でも同じ値になる書き方だけ受けるので、lightnav より厳しい形がある）。
- * 断るときは、画面に出す理由を返す。MANUAL・profile・align_heading の点は、lightnav も読み込めるので読む（送るときに断る）。
+ * 断るときは、画面に出す理由を返す。MANUAL・profile・align_heading の点は、lightnav も読み込めるので読む（profile は送るときに断る）。
  */
 export function parseWaypointsYaml(text: string): WaypointsParseResult {
   if (text.length > maximumTextCharacters) {
