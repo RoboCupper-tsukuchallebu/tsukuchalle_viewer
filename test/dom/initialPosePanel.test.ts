@@ -36,6 +36,8 @@ function createContext(): PanelContext {
   const writing = {
     state: "connected",
     services: new Map([[1, description]]),
+    channels: new Map(),
+    subscribeToTopic: () => () => undefined,
     on: () => () => undefined,
     callService: (_serviceId: number, payload: Uint8Array) => {
       sentRequests.push(createCdrDecoder(bridgeSetInitialPoseRequestSchema)(payload));

@@ -4,6 +4,7 @@ import { createMarkerController } from "./markerController.ts";
 import { attachClickHandler } from "./clickHandler.ts";
 import { attachHandleDragHandler } from "./handleDrag.ts";
 import { attachInitialPoseHandler } from "./initialPoseHandler.ts";
+import { bindTopDownToggle } from "./topDownToggle.ts";
 import { estimateGroundHeight, estimateTypicalHeight } from "./mapHeight.ts";
 import { attachOverlays, isInitialPoseMode, onInitialPoseModeChange, registerMapHeightProvider, registerRobotPoseProvider, rememberRobotHeight } from "./viewApi.ts";
 import { createCloudController } from "./cloudController.ts";
@@ -55,7 +56,7 @@ export const mountPanel: MountPanel = (container, context) => {
       root.remove();
     };
   }
-  const { scene, camera, renderer, controls, robot, overlayGroup } = setup;
+  const { scene, renderer, controls, robot, overlayGroup, activeCamera } = setup;
   const detachOverlays = attachOverlays(overlayGroup);
   const transformTree = transformTreeFor(context.topicStore);
   const releasePoseProvider = registerRobotPoseProvider(() => robotPoseInMap(transformTree, Date.now()));
@@ -120,7 +121,7 @@ export const mountPanel: MountPanel = (container, context) => {
   releases.push(
     attachClickHandler(
       renderer.domElement,
-      camera,
+      activeCamera,
       transformTree,
       () => frameSelection.selectedFrame,
       report,
@@ -138,7 +139,7 @@ export const mountPanel: MountPanel = (container, context) => {
   releases.push(
     attachInitialPoseHandler(
       renderer.domElement,
-      camera,
+      activeCamera,
       controls,
       () => frameSelection.selectedFrame,
       () => {
@@ -151,7 +152,7 @@ export const mountPanel: MountPanel = (container, context) => {
   releases.push(
     attachHandleDragHandler(
       renderer.domElement,
-      camera,
+      activeCamera,
       controls,
       overlayGroup,
       transformTree,
@@ -160,6 +161,7 @@ export const mountPanel: MountPanel = (container, context) => {
     ),
   );
   releases.push(createMarkerController(form.root, scene, context, transformTree, () => frameSelection.selectedFrame, report));
+  releases.push(bindTopDownToggle(form.topDownButton, setup.setTopDown));
   const stopRendering = setup.startRendering();
   return () => {
     stopRendering();

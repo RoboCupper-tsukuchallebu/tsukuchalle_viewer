@@ -20,7 +20,7 @@ function setUp() {
   camera.updateMatrixWorld();
   const placed = vi.fn();
   const releasePlaced = onGroundClick(placed);
-  const detach = attachClickHandler(canvas, camera, tree, () => "map", vi.fn());
+  const detach = attachClickHandler(canvas, () => camera, tree, () => "map", vi.fn());
   const fire = (type: string, x: number, y: number, init: PointerEventInit) => {
     canvas.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, pointerType: "touch", bubbles: true, ...init }));
   };

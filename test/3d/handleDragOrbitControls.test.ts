@@ -52,7 +52,7 @@ function setUp() {
   const token = {};
   const tree = new TransformTree();
   tree.update({ transforms: [{ header: { frame_id: "map" }, child_frame_id: "base_link", transform: identity }] }, true, 0);
-  cleanup.push(registerDragHandles(owner), attachHandleDragHandler(canvas, camera, controls, new Group(), tree, () => "map", vi.fn()), () => { controls.dispose(); canvas.remove(); });
+  cleanup.push(registerDragHandles(owner), attachHandleDragHandler(canvas, () => camera, controls, new Group(), tree, () => "map", vi.fn()), () => { controls.dispose(); canvas.remove(); });
   const fire = (type: string, point: { x: number; y: number }, pointerId: number, isPrimary: boolean) => {
     const event = new PointerEvent(type, { clientX: point.x, clientY: point.y, pointerId, isPrimary, pointerType: "touch", button: 0, bubbles: true, cancelable: true });
     // OrbitControls は pageX・pageY を読む（happy-dom の PointerEvent には無いので、画面の位置と同じ値を与える）。

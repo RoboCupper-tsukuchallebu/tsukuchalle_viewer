@@ -1,4 +1,4 @@
-import { Raycaster, Vector2, Vector3, type Object3D, type PerspectiveCamera } from "three";
+import { Raycaster, Vector2, Vector3, type Camera, type Object3D } from "three";
 import { groundClick } from "./groundClick.ts";
 import type { TransformTree } from "./transformTree.ts";
 import { dragThresholdPixels } from "./pointerThresholds.ts";
@@ -22,7 +22,7 @@ type ActiveDrag = {
   wasControlsEnabled: boolean;
 };
 
-function toPixels(world: Vector3, camera: PerspectiveCamera, rectangle: CanvasRectangle): PixelPoint | undefined {
+function toPixels(world: Vector3, camera: Camera, rectangle: CanvasRectangle): PixelPoint | undefined {
   const normalized = world.clone().project(camera);
   if (normalized.z < -1 || normalized.z > 1) return undefined;
   return {
@@ -35,7 +35,7 @@ function toPixels(world: Vector3, camera: PerspectiveCamera, rectangle: CanvasRe
 export function pickHandle(
   handles: readonly DragHandle[],
   overlayGroup: Object3D,
-  camera: PerspectiveCamera,
+  camera: Camera,
   rectangle: CanvasRectangle,
   pointer: PixelPoint,
   minimumRadiusPixels: number,
@@ -64,7 +64,8 @@ export function pickHandle(
  */
 export function attachHandleDragHandler(
   canvas: HTMLCanvasElement,
-  camera: PerspectiveCamera,
+  /** 今描いているカメラ（3D と上から見る表示で替わる）。 */
+  activeCamera: () => Camera,
   controls: { enabled: boolean },
   overlayGroup: Object3D,
   transformTree: TransformTree,
@@ -92,7 +93,7 @@ export function attachHandleDragHandler(
       (-(event.clientY - rectangle.top) / rectangle.height) * 2 + 1,
     );
     const raycaster = new Raycaster();
-    raycaster.setFromCamera(position, camera);
+    raycaster.setFromCamera(position, activeCamera());
     return groundClick(raycaster.ray, selectedFrame(), transformTree, Date.now());
   };
   const draggedPoint = (drag: ActiveDrag, event: PointerEvent) => {
@@ -148,7 +149,7 @@ export function attachHandleDragHandler(
     if (!owner || !overlayGroup.visible) return;
     const minimumRadius = event.pointerType === "mouse" ? minimumGrabRadiusPixels.mouse : minimumGrabRadiusPixels.touch;
     const handles = owner.handles();
-    const index = pickHandle(handles, overlayGroup, camera, canvas.getBoundingClientRect(), { x: event.clientX, y: event.clientY }, minimumRadius);
+    const index = pickHandle(handles, overlayGroup, activeCamera(), canvas.getBoundingClientRect(), { x: event.clientX, y: event.clientY }, minimumRadius);
     const handle = index === undefined ? undefined : handles[index];
     if (index === undefined || !handle) return;
     const ground = groundAt(event);

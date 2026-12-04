@@ -16,8 +16,8 @@ let picks: InitialPosePick[];
 let releases: (() => void)[];
 const report = vi.fn();
 
-function pointer(type: string, clientX: number, clientY: number): void {
-  canvas.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { clientX, clientY, button: 0, pointerId: 1, isPrimary: true }));
+function pointer(type: string, clientX: number, clientY: number, pointerId = 1): void {
+  canvas.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { clientX, clientY, button: 0, pointerId, isPrimary: pointerId === 1 }));
 }
 
 beforeEach(() => {
@@ -37,7 +37,7 @@ beforeEach(() => {
   report.mockClear();
   releases = [
     onInitialPosePick((pick) => { picks.push(pick); }),
-    attachInitialPoseHandler(canvas, camera, controls, () => "map", () => undefined, report),
+    attachInitialPoseHandler(canvas, () => camera, controls, () => "map", () => undefined, report),
   ];
 });
 
@@ -82,6 +82,18 @@ describe("初期位置のクリックとドラッグ", () => {
     expect(yaws[1]).toBeCloseTo(0, 6);
   });
 
+  test("2 本目の指（ピンチ）が来たら、向きのドラッグをやめ、2 本目は候補にしない（上から見る表示で拡大できる）", () => {
+    setInitialPoseMode(true);
+    pointer("pointerdown", 50, 50);
+
+    pointer("pointerdown", 80, 80, 2);
+    pointer("pointermove", 90, 50);
+    pointer("pointermove", 95, 95, 2);
+
+    expect(picks).toHaveLength(1);
+    expect(picks[0]?.yawRadians).toBeUndefined();
+  });
+
   test("地図の高さはドラッグを始めたときに 1 回だけ求め、動かすたびには求めない", () => {
     const heightAt = vi.fn(() => 4);
     releases.push(registerMapHeightProvider(heightAt));
@@ -118,7 +130,7 @@ describe("初期位置のクリックとドラッグ", () => {
 
   test("表示フレームが map でなければ、候補にせず理由を出す", () => {
     releases.forEach((release) => { release(); });
-    releases = [onInitialPosePick((pick) => { picks.push(pick); }), attachInitialPoseHandler(canvas, camera, controls, () => "odom", () => undefined, report)];
+    releases = [onInitialPosePick((pick) => { picks.push(pick); }), attachInitialPoseHandler(canvas, () => camera, controls, () => "odom", () => undefined, report)];
     setInitialPoseMode(true);
 
     pointer("pointerdown", 50, 50);
@@ -129,7 +141,7 @@ describe("初期位置のクリックとドラッグ", () => {
 
   test("モードが無効のときは、同じクリックが地面クリックとして通知される（対照）", () => {
     const rejectedClicks = vi.fn();
-    releases.push(onGroundClickRejected(rejectedClicks), attachClickHandler(canvas, camera, new TransformTree(), () => "map", report));
+    releases.push(onGroundClickRejected(rejectedClicks), attachClickHandler(canvas, () => camera, new TransformTree(), () => "map", report));
 
     pointer("pointerdown", 50, 50);
     pointer("pointerup", 50, 50);
@@ -140,7 +152,7 @@ describe("初期位置のクリックとドラッグ", () => {
   test("モード中のクリックは waypoint の地面クリックに流れない", () => {
     const groundClicks = vi.fn();
     const rejectedClicks = vi.fn();
-    releases.push(onGroundClick(groundClicks), onGroundClickRejected(rejectedClicks), attachClickHandler(canvas, camera, new TransformTree(), () => "map", report));
+    releases.push(onGroundClick(groundClicks), onGroundClickRejected(rejectedClicks), attachClickHandler(canvas, () => camera, new TransformTree(), () => "map", report));
     setInitialPoseMode(true);
 
     pointer("pointerdown", 50, 50);

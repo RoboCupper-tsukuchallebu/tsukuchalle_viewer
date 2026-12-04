@@ -1,4 +1,4 @@
-import { Raycaster, Vector2, type PerspectiveCamera } from "three";
+import { Raycaster, Vector2, type Camera } from "three";
 import { frameNames } from "../../config.ts";
 import { pickOnTerrain } from "./horizontalPlane.ts";
 import { dragThresholdPixels } from "./pointerThresholds.ts";
@@ -8,7 +8,7 @@ import { getLastKnownRobotHeight, getMapHeightAt, isInitialPoseMode, notifyIniti
 const fallbackPlaneHeight = 0;
 
 /** groundHeight は押した時点で 1 回だけ求める（地図は最大 200 万点で、ドラッグ中に毎回は走査しない）。 */
-type Drag = { x: number; y: number; planeHeight: number; groundHeight: number | undefined; startClientX: number; startClientY: number };
+type Drag = { pointerId: number; x: number; y: number; planeHeight: number; groundHeight: number | undefined; startClientX: number; startClientY: number };
 
 /**
  * 初期位置の設定モード中だけ、押した位置を初期位置にし、ドラッグで向き（押した点から離した点への向き）を決める。
@@ -17,7 +17,8 @@ type Drag = { x: number; y: number; planeHeight: number; groundHeight: number | 
  */
 export function attachInitialPoseHandler(
   canvas: HTMLCanvasElement,
-  camera: PerspectiveCamera,
+  /** 今描いているカメラ（3D と上から見る表示で替わる）。 */
+  activeCamera: () => Camera,
   controls: { enabled: boolean },
   selectedFrame: () => string,
   typicalHeight: () => number | undefined,
@@ -31,11 +32,17 @@ export function attachInitialPoseHandler(
       (-(event.clientY - rectangle.top) / rectangle.height) * 2 + 1,
     );
     const raycaster = new Raycaster();
-    raycaster.setFromCamera(position, camera);
+    raycaster.setFromCamera(position, activeCamera());
     return raycaster.ray;
   };
   const pointerDown = (event: PointerEvent) => {
-    if (!isInitialPoseMode() || event.button !== 0) return;
+    if (!isInitialPoseMode()) return;
+    // 2 本目の指はピンチ（上から見る表示の拡大・移動）。候補にせず、向きのドラッグもやめる（押した位置は残す）。
+    if (!event.isPrimary) {
+      drag = undefined;
+      return;
+    }
+    if (event.button !== 0) return;
     if (selectedFrame() !== frameNames.map) {
       report("initialPose", "表示フレームが map ではありません");
       return;
@@ -48,12 +55,12 @@ export function attachInitialPoseHandler(
     }
     report("initialPose", "");
     const groundHeight = getMapHeightAt(picked.x, picked.y);
-    drag = { x: picked.x, y: picked.y, planeHeight: picked.planeHeight, groundHeight, startClientX: event.clientX, startClientY: event.clientY };
+    drag = { pointerId: event.pointerId, x: picked.x, y: picked.y, planeHeight: picked.planeHeight, groundHeight, startClientX: event.clientX, startClientY: event.clientY };
     canvas.setPointerCapture(event.pointerId);
     notifyInitialPosePick({ x: picked.x, y: picked.y, yawRadians: undefined, groundHeight });
   };
   const pointerMove = (event: PointerEvent) => {
-    if (!drag || Math.hypot(event.clientX - drag.startClientX, event.clientY - drag.startClientY) < dragThresholdPixels) return;
+    if (!drag || event.pointerId !== drag.pointerId || Math.hypot(event.clientX - drag.startClientX, event.clientY - drag.startClientY) < dragThresholdPixels) return;
     const target = pickOnTerrain(rayAt(event), drag.planeHeight, () => undefined);
     if (!target) return;
     notifyInitialPosePick({ x: drag.x, y: drag.y, yawRadians: Math.atan2(target.y - drag.y, target.x - drag.x), groundHeight: drag.groundHeight });
