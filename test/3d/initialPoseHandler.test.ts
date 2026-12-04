@@ -72,6 +72,35 @@ describe("初期位置のクリックとドラッグ", () => {
     expect(controls.enabled).toBe(true);
   });
 
+  test("右ボタンの押下とドラッグは候補にしない（視点の操作に使う）。左ボタンに戻れば候補にする", () => {
+    setInitialPoseMode(true);
+    const rightButton = (type: string, clientX: number, clientY: number) => {
+      canvas.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { clientX, clientY, button: 2, pointerId: 1, isPrimary: true, pointerType: "mouse" }));
+    };
+
+    rightButton("pointerdown", 50, 50);
+    rightButton("pointermove", 90, 50);
+    rightButton("pointerup", 90, 50);
+
+    expect(picks).toEqual([]);
+    pointer("pointerdown", 50, 50);
+    expect(picks).toHaveLength(1);
+  });
+
+  test("モード中の右クリックでは、コンテキストメニューを出さない。モードの外では何もしない", () => {
+    const contextMenu = () => {
+      const event = new Event("contextmenu", { bubbles: true, cancelable: true });
+      canvas.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+
+    expect(contextMenu()).toBe(false);
+    setInitialPoseMode(true);
+    expect(contextMenu()).toBe(true);
+    setInitialPoseMode(false);
+    expect(contextMenu()).toBe(false);
+  });
+
   test("しきい値より大きく動かすと、押した点から動かした点への向きを yaw にする", () => {
     setInitialPoseMode(true);
     pointer("pointerdown", 50, 50);

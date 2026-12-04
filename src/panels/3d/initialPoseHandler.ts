@@ -26,7 +26,8 @@ type Drag = {
 /**
  * 初期位置の設定モード中だけ、押した位置を初期位置にし、ドラッグで向き（押した点から離した点への向き）を決める。
  * 表示フレームは map に固定される（frameSelection）ので、map への TF が無い INITIALIZING 中でも光線をそのまま map として使える。
- * モード中は OrbitControls を止める。
+ * モード中は左ドラッグと 1 本指をカメラから外す（controls.enabled）。ホイール・右ドラッグ・2 本指では視点を動かせる（topDownView）。
+ * 右クリックのコンテキストメニューは出さない（右ドラッグを視点の操作に使うため）。
  */
 export function attachInitialPoseHandler(
   canvas: HTMLCanvasElement,
@@ -96,6 +97,9 @@ export function attachInitialPoseHandler(
     if (finishedDrag?.isPositionPending !== true || event.pointerId !== finishedDrag.pointerId) return;
     notifyInitialPosePick({ x: finishedDrag.x, y: finishedDrag.y, yawRadians: undefined, groundHeight: finishedDrag.groundHeight });
   };
+  const preventContextMenu = (event: Event) => {
+    if (isInitialPoseMode()) event.preventDefault();
+  };
   const applyMode = (isActive: boolean) => {
     controls.enabled = !isActive;
     if (!isActive) drag = undefined;
@@ -106,6 +110,7 @@ export function attachInitialPoseHandler(
   canvas.addEventListener("pointermove", pointerMove);
   canvas.addEventListener("pointerup", pointerUp);
   canvas.addEventListener("pointercancel", releaseDrag);
+  canvas.addEventListener("contextmenu", preventContextMenu);
   return () => {
     releaseMode();
     controls.enabled = true;
@@ -113,5 +118,6 @@ export function attachInitialPoseHandler(
     canvas.removeEventListener("pointermove", pointerMove);
     canvas.removeEventListener("pointerup", pointerUp);
     canvas.removeEventListener("pointercancel", releaseDrag);
+    canvas.removeEventListener("contextmenu", preventContextMenu);
   };
 }
