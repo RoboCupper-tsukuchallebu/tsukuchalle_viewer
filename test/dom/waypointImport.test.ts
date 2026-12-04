@@ -267,20 +267,61 @@ describe("読み込み方（置き換え・後ろに足す・前に足す。Issu
     expect(sendGoal).not.toHaveBeenCalled();
   });
 
-  it("前に足す: 承認すると先頭に足し、走り始める点は同じ点を指すようにずれる", async () => {
+  const chooseStart = (index: number) => {
+    const select = find<HTMLSelectElement>('[data-role="start-waypoint"]');
+    select.value = String(index);
+    select.dispatchEvent(new Event("change"));
+  };
+
+  it("前に足す（走り始める点を選んでいた）: 承認すると先頭に足し、走り始める点は同じ点を指すようにずれる（規則 A）", async () => {
     dispose = mountPanel(container, createContext());
-    waypointStore.replaceAll(existingPoints, 1);
+    waypointStore.replaceAll(existingPoints);
+    chooseStart(1);
     chooseMode("prepend");
 
     const pending = chooseFile(validYaml);
     await vi.waitFor(() => { expect(confirmDialog()).not.toBeNull(); });
-    expect(confirmDialog()?.textContent).toContain("走り始める点: 2 番目 → 4 番目（同じ点）");
+    expect(confirmDialog()?.textContent).toContain("走り始める点: 2 番目 → 4 番目（選んだ点と同じ点）");
     clickDialog("confirm");
     await pending;
 
     expect(waypointStore.get()).toEqual([...importedPoints, ...existingPoints]);
     expect(waypointStore.startIndex()).toBe(3);
+    expect(waypointStore.isStartChosen()).toBe(true);
+    expect(find<HTMLSelectElement>('[data-role="start-waypoint"]').value).toBe("3");
     expect(sendGoal).not.toHaveBeenCalled();
+  });
+
+  it("前に足す（走り始める点を選んでいない）: 走り始める点は 1 番目（前に足した点）のまま（規則 A）", async () => {
+    dispose = mountPanel(container, createContext());
+    waypointStore.replaceAll(existingPoints);
+    chooseMode("prepend");
+
+    const pending = chooseFile(validYaml);
+    await vi.waitFor(() => { expect(confirmDialog()).not.toBeNull(); });
+    expect(confirmDialog()?.textContent).toContain("前に足した点から走ります");
+    clickDialog("confirm");
+    await pending;
+
+    expect(waypointStore.get()).toEqual([...importedPoints, ...existingPoints]);
+    expect(waypointStore.startIndex()).toBe(0);
+    expect(waypointStore.isStartChosen()).toBe(false);
+  });
+
+  it("確認している間に走り始める点だけが変わったときも、確認した内容と違うので取り込まない", async () => {
+    dispose = mountPanel(container, createContext());
+    waypointStore.replaceAll(existingPoints);
+    chooseMode("prepend");
+
+    const pending = chooseFile(validYaml);
+    await vi.waitFor(() => { expect(confirmDialog()).not.toBeNull(); });
+    chooseStart(2);
+    clickDialog("confirm");
+    await pending;
+
+    expect(message()).toContain("確認している間に一覧が変わったため、取り込みませんでした。");
+    expect(waypointStore.get()).toEqual(existingPoints);
+    expect(waypointStore.startIndex()).toBe(2);
   });
 
   it("足すときも、取り消せば一覧は変わらない", async () => {

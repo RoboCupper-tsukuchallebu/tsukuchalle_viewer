@@ -8,15 +8,23 @@ let points: Waypoint[] = [];
  * 一覧を変えても同じ点を指すようについていく（前の点を消す・並べ替え）。その点を消したときと、丸ごと置き換えたときは 0 に戻る。
  */
 let startIndex = 0;
+/**
+ * 走り始める点を人が選んだか（Issue #45 の規則 A）。選んでいれば、前に足しても同じ点を指すように番号をずらす。
+ * 選んでいなければ、前に足したときは 0（足した点から）に戻す（「通過した点を自動で飛ばす」決め方に任せる。その決め方は未実装）。
+ * 1 番目を選び直したときも「選んだ」とみなす。その点を消したとき・丸ごと置き換えたとき・範囲外で 0 に戻したときは、選んでいないに戻す。
+ */
+let isStartChosen = false;
 const listeners = new Set<() => void>();
 
 function isValidStartIndex(index: number, count: number): boolean {
   return Number.isInteger(index) && index >= 0 && index < Math.max(count, 1);
 }
 
-function update(next: Waypoint[], nextStartIndex = startIndex): void {
+function update(next: Waypoint[], nextStartIndex = startIndex, nextIsStartChosen = isStartChosen): void {
+  const isValid = isValidStartIndex(nextStartIndex, next.length);
   points = next;
-  startIndex = isValidStartIndex(nextStartIndex, next.length) ? nextStartIndex : 0;
+  startIndex = isValid ? nextStartIndex : 0;
+  isStartChosen = isValid && nextIsStartChosen;
   listeners.forEach((listener) => { listener(); });
 }
 
@@ -33,7 +41,7 @@ export const waypointStore = {
   },
   remove: (index: number): void => {
     if (!points[index]) return;
-    update(points.filter((_, pointIndex) => pointIndex !== index), startIndexAfterRemoval(index));
+    update(points.filter((_, pointIndex) => pointIndex !== index), startIndexAfterRemoval(index), isStartChosen && index !== startIndex);
   },
   move: (index: number, offset: number): void => {
     const target = index + offset;
@@ -64,16 +72,20 @@ export const waypointStore = {
   },
   /**
    * 一覧を丸ごと置き換える。渡された配列と点は写して持つので、渡した側が後から書き換えても影響しない。
-   * 走り始める点は nextStartIndex（範囲外なら 0）。省略すると 0。
+   * 走り始める点は nextStartIndex（範囲外なら 0 で、選んでいないに戻す）。省略すると 0。
+   * nextIsStartChosen は、その点を人が選んだか（規則 A）。省略すると選んでいない。
    */
-  replaceAll: (next: readonly Waypoint[], nextStartIndex = 0): void => {
-    update(next.map((point) => ({ ...point })), nextStartIndex);
+  replaceAll: (next: readonly Waypoint[], nextStartIndex = 0, nextIsStartChosen = false): void => {
+    update(next.map((point) => ({ ...point })), nextStartIndex, nextIsStartChosen);
   },
   startIndex: (): number => startIndex,
-  /** 走り始める点を選ぶ。範囲外・整数でない番号は受け付けない（何も変えない）。 */
+  /** 走り始める点を人が選んだか（規則 A）。 */
+  isStartChosen: (): boolean => isStartChosen,
+  /** 走り始める点を選ぶ（人が選んだ印も付ける）。範囲外・整数でない番号は受け付けない（何も変えない）。 */
   setStartIndex: (index: number): void => {
-    if (points.length === 0 || !isValidStartIndex(index, points.length) || index === startIndex) return;
-    update(points, index);
+    if (points.length === 0 || !isValidStartIndex(index, points.length)) return;
+    if (index === startIndex && isStartChosen) return;
+    update(points, index, true);
   },
   subscribe: (listener: () => void): (() => void) => {
     listeners.add(listener);

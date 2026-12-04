@@ -20,10 +20,18 @@ const distanceDecimalPlaces = 2;
 /** つなぎ目の 2 点（番号は 1 始まり、足したあとの一覧の番号）と、その距離。 */
 export type ImportSeam = { beforeNumber: number; afterNumber: number; gapMeters: number };
 
+/** 走り始める点（0 始まり）と、それを人が選んだか（Issue #45 の規則 A）。 */
+export type StartChoice = { index: number; isChosen: boolean };
+
 export type ImportPlan = {
   points: readonly Waypoint[];
-  /** 足したあとの、走り始める点（0 始まり）。同じ点を指すようにずらす。置き換えなら 0。 */
+  /**
+   * 足したあとの、走り始める点（0 始まり）。規則 A（ユーザー決定 2026-12-04）:
+   * 後ろに足すときはそのまま。前に足すときは、人が選んでいれば同じ点を指すようにずらし、選んでいなければ 0（足した点から）。置き換えなら 0。
+   */
   startIndex: number;
+  /** 足したあとも、走り始める点を人が選んだままか。置き換え・選んでいない前に足すは false。 */
+  isStartChosen: boolean;
   seam?: ImportSeam;
   /** 足す前は最後の点で「通過」（lightnav では止まる）だったが、足したあとに途中の点になり、本当に通過する点の番号（1 始まり）。 */
   demotedFinalNumber?: number;
@@ -42,25 +50,27 @@ function isPassing(point: Waypoint | undefined): boolean {
 }
 
 /** 取り込んだあとの一覧を作る。一覧が空なら、どの読み込み方でも置き換えと同じ。渡した配列と点は書き換えない。 */
-export function planImport(current: readonly Waypoint[], currentStartIndex: number, incoming: readonly Waypoint[], mode: ImportMode): ImportPlan {
+export function planImport(current: readonly Waypoint[], currentStart: StartChoice, incoming: readonly Waypoint[], mode: ImportMode): ImportPlan {
   const currentLast = current.at(-1);
   const currentFirst = current[0];
   const incomingFirst = incoming[0];
   const incomingLast = incoming.at(-1);
   if (mode === "replace" || !currentFirst || !currentLast || !incomingFirst || !incomingLast) {
-    return { points: copyPoints(incoming), startIndex: 0 };
+    return { points: copyPoints(incoming), startIndex: 0, isStartChosen: false };
   }
   if (mode === "append") {
     return {
       points: [...copyPoints(current), ...copyPoints(incoming)],
-      startIndex: currentStartIndex,
+      startIndex: currentStart.index,
+      isStartChosen: currentStart.isChosen,
       seam: seamBetween(currentLast, incomingFirst, current.length),
       ...(isPassing(currentLast) ? { demotedFinalNumber: current.length } : {}),
     };
   }
   return {
     points: [...copyPoints(incoming), ...copyPoints(current)],
-    startIndex: currentStartIndex + incoming.length,
+    startIndex: currentStart.isChosen ? currentStart.index + incoming.length : 0,
+    isStartChosen: currentStart.isChosen,
     seam: seamBetween(incomingLast, currentFirst, incoming.length),
     ...(isPassing(incomingLast) ? { demotedFinalNumber: incoming.length } : {}),
   };
@@ -71,7 +81,7 @@ export type ImportConfirmationInput = {
   /** 「route.yaml の」「ゲームパッドの」のように、点の数の前に置く言葉。 */
   sourcePhrase: string;
   current: readonly Waypoint[];
-  currentStartIndex: number;
+  currentStart: StartChoice;
   incomingCount: number;
   mode: ImportMode;
   plan: ImportPlan;
@@ -88,10 +98,13 @@ function describeMerge({ sourcePhrase, current, incomingCount, mode, plan }: Imp
   return `今の一覧の ${String(current.length)} 点を、${sourcePhrase} ${String(incomingCount)} 点で置き換えます（追記ではありません）。`;
 }
 
-function describeStartChange(currentStartIndex: number, plan: ImportPlan, mode: ImportMode): string[] {
-  if (currentStartIndex === plan.startIndex) return currentStartIndex === 0 ? [] : [`走り始める点: ${String(currentStartIndex + 1)} 番目のまま`];
-  const suffix = mode === "replace" ? "" : "（同じ点）";
-  return [`走り始める点: ${String(currentStartIndex + 1)} 番目 → ${String(plan.startIndex + 1)} 番目${suffix}`];
+function describeStartChange(currentStart: StartChoice, plan: ImportPlan, mode: ImportMode): string[] {
+  // 選んでいないまま前に足すときは、足した点から走ることをはっきり出す（規則 A）。
+  if (mode === "prepend" && !currentStart.isChosen) return ["走り始める点: 1 番目（走り始める点を選んでいないので、前に足した点から走ります）"];
+  const currentIndex = currentStart.index;
+  if (currentIndex === plan.startIndex) return currentIndex === 0 ? [] : [`走り始める点: ${String(currentIndex + 1)} 番目のまま`];
+  const suffix = mode === "replace" ? "" : "（選んだ点と同じ点）";
+  return [`走り始める点: ${String(currentIndex + 1)} 番目 → ${String(plan.startIndex + 1)} 番目${suffix}`];
 }
 
 function describeSeamWarnings(plan: ImportPlan): string[] {
@@ -112,7 +125,7 @@ export function describeImportConfirmation(input: ImportConfirmationInput): Conf
   const seamLine = plan.seam ? [`つなぎ目: ${String(plan.seam.beforeNumber)} 番目と ${String(plan.seam.afterNumber)} 番目の距離: ${plan.seam.gapMeters.toFixed(distanceDecimalPlaces)} m`] : [];
   return {
     title: input.title,
-    lines: [describeMerge(input), ...seamLine, ...describeStartChange(input.currentStartIndex, plan, mode), "送信はしません。"],
+    lines: [describeMerge(input), ...seamLine, ...describeStartChange(input.currentStart, plan, mode), "送信はしません。"],
     warnings: describeSeamWarnings(plan),
     confirmLabel: mode === "replace" ? "置き換える" : importModeLabels[mode],
   };

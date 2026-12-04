@@ -61,11 +61,11 @@ export function createWaypointImportControl(importMode: ImportModeControl): Wayp
     const incoming = result.points;
     const mode = importMode.mode();
     const current = waypointStore.get();
-    const currentStartIndex = waypointStore.startIndex();
-    const plan = planImport(current, currentStartIndex, incoming, mode);
+    const currentStart = { index: waypointStore.startIndex(), isChosen: waypointStore.isStartChosen() };
+    const plan = planImport(current, currentStart, incoming, mode);
     if (current.length > 0) {
       const isConfirmed = await requestConfirmation(describeImportConfirmation({
-        title: "waypoint の読み込み", sourcePhrase: `${sourceName} の`, current, currentStartIndex, incomingCount: incoming.length, mode, plan,
+        title: "waypoint の読み込み", sourcePhrase: `${sourceName} の`, current, currentStart, incomingCount: incoming.length, mode, plan,
       }));
       if (isDisposed) return;
       if (!isConfirmed) {
@@ -73,12 +73,12 @@ export function createWaypointImportControl(importMode: ImportModeControl): Wayp
         return;
       }
       // 確認している間に一覧（走り始める点を含む）が変わったときは、確認した内容と違うので取り込まない。
-      if (waypointStore.get() !== current || waypointStore.startIndex() !== currentStartIndex) {
+      if (waypointStore.get() !== current || waypointStore.startIndex() !== currentStart.index || waypointStore.isStartChosen() !== currentStart.isChosen) {
         message.textContent = "確認している間に一覧が変わったため、取り込みませんでした。";
         return;
       }
     }
-    waypointStore.replaceAll(plan.points, plan.startIndex);
+    waypointStore.replaceAll(plan.points, plan.startIndex, plan.isStartChosen);
     const sendProblem = findGoalProblem(plan.points, plan.startIndex);
     const howText = current.length === 0 || mode === "replace" ? "" : `（${importModeLabels[mode]}。合わせて ${String(plan.points.length)} 点）`;
     message.textContent = `${sourceName} の ${String(incoming.length)} 点を取り込みました${howText}。送信はしていません。${sendProblem === undefined ? "" : `この一覧は今のままでは送れません: ${sendProblem}`}`;

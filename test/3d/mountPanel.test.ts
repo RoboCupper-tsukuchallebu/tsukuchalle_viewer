@@ -38,8 +38,14 @@ class FakeWorker {
   postMessage() {}
   terminate() {}
 }
+/** 試験の途中で失敗しても、後の試験にパネル・購読を残さないように afterEach で手放す。 */
+let releaseAfterTest: (() => void) | undefined;
 afterEach(() => {
+  releaseAfterTest?.();
+  releaseAfterTest = undefined;
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  localStorage.clear();
   state.fail = false;
 });
 
@@ -365,6 +371,10 @@ it("点群・地図の点の大きさは、覚えた値で始まり、欄を変�
   const context = makeContext();
   const container = document.createElement("div");
   const release = mountPanel(container, context);
+  releaseAfterTest = () => {
+    release();
+    context.channelBinding.dispose();
+  };
   const sizeInput = (text: string) => {
     const label = [...container.querySelectorAll("label")].find((candidate) => candidate.textContent.startsWith(text));
     const input = label?.querySelector("input");
@@ -378,9 +388,5 @@ it("点群・地図の点の大きさは、覚えた値で始まり、欄を変�
   cloudSize.value = "0.5";
   cloudSize.dispatchEvent(new Event("input"));
   expect(setPointSize.mock.calls.map(([size]) => size).sort()).toEqual([0.3, 0.5, 0.5]);
-
-  release();
-  context.channelBinding.dispose();
-  setPointSize.mockRestore();
-  localStorage.clear();
+  expect(localStorage.getItem(storageKeys.pointSize)).toBe("0.5");
 });

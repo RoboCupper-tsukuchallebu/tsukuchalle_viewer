@@ -54,11 +54,11 @@ export function createGamepadImportControl(context: PanelContext, importMode: Im
     }
     const mode = importMode.mode();
     const current = waypointStore.get();
-    const currentStartIndex = waypointStore.startIndex();
-    const plan = planImport(current, currentStartIndex, evaluation.points, mode);
+    const currentStart = { index: waypointStore.startIndex(), isChosen: waypointStore.isStartChosen() };
+    const plan = planImport(current, currentStart, evaluation.points, mode);
     if (current.length > 0) {
       const request = describeImportConfirmation({
-        title: "ゲームパッドの点の取り込み", sourcePhrase: "ゲームパッドの", current, currentStartIndex, incomingCount: evaluation.points.length, mode, plan,
+        title: "ゲームパッドの点の取り込み", sourcePhrase: "ゲームパッドの", current, currentStart, incomingCount: evaluation.points.length, mode, plan,
       });
       const isConfirmed = await requestConfirmation({
         ...request,
@@ -73,7 +73,7 @@ export function createGamepadImportControl(context: PanelContext, importMode: Im
         render();
         return;
       }
-      if (waypointStore.get() !== current || waypointStore.startIndex() !== currentStartIndex) {
+      if (waypointStore.get() !== current || waypointStore.startIndex() !== currentStart.index || waypointStore.isStartChosen() !== currentStart.isChosen) {
         importedMessage = "確認している間に一覧が変わったため、取り込みませんでした。";
         render();
         return;
@@ -81,7 +81,7 @@ export function createGamepadImportControl(context: PanelContext, importMode: Im
     }
     const howText = current.length === 0 || mode === "replace" ? "" : `（${importModeLabels[mode]}。合わせて ${String(plan.points.length)} 点）`;
     importedMessage = `ゲームパッドの ${String(evaluation.points.length)} 点を取り込みました${howText}。送信はしていません。`;
-    waypointStore.replaceAll(plan.points, plan.startIndex);
+    waypointStore.replaceAll(plan.points, plan.startIndex, plan.isStartChosen);
     render();
   }
 

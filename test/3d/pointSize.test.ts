@@ -61,6 +61,20 @@ describe("3D の点の大きさの欄", () => {
     expect(localStorage.getItem(storageKeys.pointSize)).toBeNull();
   });
 
+  it("打っている途中（input）でも、丸めた値をすぐ覚える。欄の文字は書き換えない", () => {
+    const form = createControlsForm();
+
+    form.pointSize.value = "0.";
+    form.pointSize.dispatchEvent(new Event("input"));
+    expect(form.pointSize.value).toBe("0.");
+    expect(localStorage.getItem(storageKeys.pointSize)).toBe(String(pointSizeMeters.minimum));
+
+    form.pointSize.value = "0.25";
+    form.pointSize.dispatchEvent(new Event("input"));
+    expect(localStorage.getItem(storageKeys.pointSize)).toBe("0.25");
+    expect(localStorage.getItem(storageKeys.mapPointSize)).toBeNull();
+  });
+
   it("localStorage が使えなくても、既定の大きさで動き、変えられる", () => {
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("blocked"); });
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("blocked"); });

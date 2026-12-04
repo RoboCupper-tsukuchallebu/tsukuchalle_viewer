@@ -11,7 +11,11 @@ export function clampPointSize(text: string): number {
   return Math.max(pointSizeMeters.minimum, Math.min(pointSizeMeters.maximum, value));
 }
 
-/** 点の大きさの欄。覚えた値（無ければ既定）で始め、変えたら丸めて欄に戻し、覚える。 */
+/**
+ * 点の大きさの欄。覚えた値（無ければ既定）で始める。
+ * 打っている途中（input）でも、描き直すのと同じ丸めた値をすぐ覚える。欄には書き戻さない（「0.」と打った途中で 0.01 に変わらないように）。
+ * 確定（change）したときは、丸めた値を欄にも戻す。
+ */
 export function createPointSizeInput(storageKey: (typeof storageKeys)["pointSize" | "mapPointSize"]): HTMLInputElement {
   const input = document.createElement("input");
   input.type = "number";
@@ -19,6 +23,9 @@ export function createPointSizeInput(storageKey: (typeof storageKeys)["pointSize
   input.max = String(pointSizeMeters.maximum);
   input.step = String(pointSizeMeters.step);
   input.value = String(clampPointSize(readStoredText(storageKey) ?? ""));
+  input.addEventListener("input", () => {
+    writeStoredText(storageKey, String(clampPointSize(input.value)));
+  });
   input.addEventListener("change", () => {
     const size = clampPointSize(input.value);
     input.value = String(size);

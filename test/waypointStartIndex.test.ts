@@ -101,6 +101,54 @@ describe("走り始める点（start_index）", () => {
     expect(waypointStore.startIndex()).toBe(0);
   });
 
+  it("選んだかどうか（規則 A）: 既定は選んでいない。選ぶと選んだになり、1 番目を選び直しても選んだのまま", () => {
+    expect(waypointStore.isStartChosen()).toBe(false);
+
+    waypointStore.setStartIndex(2);
+    expect(waypointStore.isStartChosen()).toBe(true);
+
+    waypointStore.setStartIndex(0);
+    expect(waypointStore.startIndex()).toBe(0);
+    expect(waypointStore.isStartChosen()).toBe(true);
+  });
+
+  it("既定（選んでいない）のまま 1 番目を選ぶと、番号は同じでも選んだになり、購読者に知らせる", () => {
+    const listener = vi.fn();
+    const release = waypointStore.subscribe(listener);
+
+    waypointStore.setStartIndex(0);
+    waypointStore.setStartIndex(0);
+    release();
+
+    expect(waypointStore.isStartChosen()).toBe(true);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it("前の点を消す・並べ替えでは選んだのまま、選んだ点を消すと選んでいないに戻る", () => {
+    waypointStore.setStartIndex(2);
+
+    waypointStore.remove(0);
+    waypointStore.move(0, 1);
+    expect(waypointStore.isStartChosen()).toBe(true);
+
+    waypointStore.remove(waypointStore.startIndex());
+    expect(waypointStore.startIndex()).toBe(0);
+    expect(waypointStore.isStartChosen()).toBe(false);
+  });
+
+  it("丸ごと置き換えると、指定が無ければ選んでいないに戻る。指定すれば選んだのまま。範囲外なら選んでいないに戻る", () => {
+    waypointStore.setStartIndex(2);
+    waypointStore.replaceAll([point(5), point(6)]);
+    expect(waypointStore.isStartChosen()).toBe(false);
+
+    waypointStore.replaceAll([point(5), point(6), point(7)], 2, true);
+    expect(waypointStore.isStartChosen()).toBe(true);
+
+    waypointStore.replaceAll([point(5)], 3, true);
+    expect(waypointStore.startIndex()).toBe(0);
+    expect(waypointStore.isStartChosen()).toBe(false);
+  });
+
   it("置き換えのときに走り始める点を渡せる（範囲外なら 0）", () => {
     waypointStore.replaceAll([point(5), point(6), point(7)], 2);
     expect(waypointStore.startIndex()).toBe(2);
