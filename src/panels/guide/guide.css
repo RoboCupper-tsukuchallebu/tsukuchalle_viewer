@@ -1,0 +1,8 @@
+.guide { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.guide-reload-button { min-height: 44px; min-width: 88px; }
+.guide-message.is-error { color: var(--danger); font-weight: 700; }
+.guide-content code { font-size: 0.9em; }
+.guide-code { max-width: 100%; overflow-x: auto; white-space: pre; font-size: 0.85rem; padding: 8px; border: 1px solid var(--muted); }
+.guide-table-wrapper { max-width: 100%; overflow-x: auto; margin: 0.5rem 0; }
+.guide-table { border-collapse: collapse; font-size: 0.85rem; }
+.guide-table th, .guide-table td { border: 1px solid var(--muted); padding: 4px 8px; text-align: left; vertical-align: top; overflow-wrap: normal; }

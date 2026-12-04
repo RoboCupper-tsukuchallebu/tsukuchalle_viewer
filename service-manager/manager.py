@@ -40,6 +40,13 @@ WAYPOINTS_DIRECTORY_VARIABLE = "WAYPOINTS_DIR"
 WAYPOINT_FILE_NAME_PATTERN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,95}\.ya?ml")
 MAXIMUM_WAYPOINT_FILE_BYTES = 1024 * 1024
 MAXIMUM_LISTED_WAYPOINT_FILES = 200
+# The parameter guide of lightnav (docs/guide/*.md under LIGHTNAV_DIR), read only, so the viewer can show it where there is no internet.
+# Same rule as the waypoint files: the browser sends a file name only, and it must be a plain Markdown name of this shape (so it has no slash,
+# no "..", no dot except the one of the extension and no percent sign), whatever the HTTP layer does with it.
+GUIDE_ID = "guide"
+GUIDE_DIRECTORY_FROM_LIGHTNAV = ("docs", "guide")
+GUIDE_FILE_NAME_PATTERN = re.compile(r"[a-z0-9-]{1,95}\.md")
+MAXIMUM_GUIDE_FILE_BYTES = 1024 * 1024
 MAXIMUM_BACKUP_NAME_ATTEMPTS = 100
 # Backups of robot.local.yaml (robot.local.yaml.bak-<UTC time>-viewer) are kept up to this number, the newest ones.
 MAXIMUM_BACKUP_COUNT = 20
@@ -150,6 +157,10 @@ class InvalidRequestError(ValueError):
 
 class ConflictError(ValueError):
     """The request is valid but the current state does not allow it (HTTP 409)."""
+
+
+class NotFoundError(ConflictError):
+    """The named file does not exist (HTTP 404 where the API says so). It is a ConflictError, so a handler that does not tell it apart answers 409."""
 
 
 class ServiceCallError(Exception):
@@ -388,6 +399,34 @@ def run(arguments, *, environment=None, timeout=75, input_text=None):
     return subprocess.run(arguments, env=environment, timeout=timeout, check=True, capture_output=True, text=True, **extra)
 
 
+def read_plain_text_file(directory, name, maximum_bytes):
+    """Read a UTF-8 file of a directory. The name must already be checked against a pattern without a slash. Nothing is created or changed."""
+    try:
+        # O_NOFOLLOW: a link is never followed out of the directory. O_NONBLOCK: opening a named pipe must not wait for a writer.
+        descriptor = os.open(directory / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        raise NotFoundError(f"{name} was not found") from None
+    except OSError:
+        raise ConflictError(f"{name} cannot be opened") from None
+    try:
+        # Checked on the descriptor before it is read: a directory cannot be wrapped into a file object, and a pipe would block the read.
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise ConflictError(f"{name} is not a regular file")
+        with os.fdopen(descriptor, "rb") as file:
+            descriptor = None
+            data = file.read(maximum_bytes + 1)
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+    if len(data) > maximum_bytes:
+        raise ConflictError(f"{name} is too large")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ConflictError(f"{name} is not UTF-8") from None
+    return {"name": name, "size_bytes": len(data), "text": text}
+
+
 class Manager:
     def __init__(self, config, environ):
         self.config = config
@@ -406,6 +445,8 @@ class Manager:
         if not os.path.isabs(waypoints_directory):
             raise ValueError(f"{WAYPOINTS_DIRECTORY_VARIABLE} must be an absolute path")
         self.waypoints_directory = Path(waypoints_directory)
+        # Not checked for existence either: a robot PC whose lightnav has no docs/guide yet answers 404, and the manager must still start.
+        self.guide_directory = Path(environ["LIGHTNAV_DIR"], *GUIDE_DIRECTORY_FROM_LIGHTNAV)
         self.saved_maps_directory = Path(environ["LIGHTNAV_DIR"], *SAVED_MAPS_DIRECTORY_FROM_LIGHTNAV)
 
     def compose(self, item):
@@ -668,30 +709,13 @@ class Manager:
         """The text of one file in the waypoints directory. A symbolic link (even one that stays inside), a directory, a pipe and a large file are refused."""
         if not isinstance(name, str) or WAYPOINT_FILE_NAME_PATTERN.fullmatch(name) is None:
             raise InvalidRequestError("invalid file name")
-        try:
-            # O_NOFOLLOW: a link is never followed out of the directory. O_NONBLOCK: opening a named pipe must not wait for a writer.
-            descriptor = os.open(self.waypoints_directory / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except FileNotFoundError:
-            raise ConflictError(f"{name} was not found") from None
-        except OSError:
-            raise ConflictError(f"{name} cannot be opened") from None
-        try:
-            # Checked on the descriptor before it is read: a directory cannot be wrapped into a file object, and a pipe would block the read.
-            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-                raise ConflictError(f"{name} is not a regular file")
-            with os.fdopen(descriptor, "rb") as file:
-                descriptor = None
-                data = file.read(MAXIMUM_WAYPOINT_FILE_BYTES + 1)
-        finally:
-            if descriptor is not None:
-                os.close(descriptor)
-        if len(data) > MAXIMUM_WAYPOINT_FILE_BYTES:
-            raise ConflictError(f"{name} is too large")
-        try:
-            text = data.decode("utf-8")
-        except UnicodeDecodeError:
-            raise ConflictError(f"{name} is not UTF-8") from None
-        return {"name": name, "size_bytes": len(data), "text": text}
+        return read_plain_text_file(self.waypoints_directory, name, MAXIMUM_WAYPOINT_FILE_BYTES)
+
+    def read_guide_file(self, name):
+        """The text of one Markdown file in lightnav's docs/guide. The same refusals as read_waypoint_file; a missing file raises NotFoundError."""
+        if not isinstance(name, str) or GUIDE_FILE_NAME_PATTERN.fullmatch(name) is None:
+            raise InvalidRequestError("invalid file name")
+        return read_plain_text_file(self.guide_directory, name, MAXIMUM_GUIDE_FILE_BYTES)
 
     def save_nav_config(self, body):
         """Write the allowlisted parameters into robot.local.yaml (created when missing), after copying it. robot.yaml is only read. Call with ACTION_LOCK held."""
@@ -930,6 +954,8 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_nav_lifecycle(); return
         if parts[:2] == ["services", WAYPOINTS_ID]:
             self.handle_waypoints(parts[2:]); return
+        if parts[:2] == ["services", GUIDE_ID]:
+            self.handle_guide(parts[2:]); return
         if parts[:2] == ["services", MAPS_ID]:
             self.handle_saved_maps(parts[2:]); return
         if parts == ["services", LOCALIZATION_ID, "use_map"]:
@@ -1032,6 +1058,27 @@ class Handler(BaseHTTPRequestHandler):
         except (subprocess.SubprocessError, OSError, ValueError, KeyError):
             logging.exception("waypoints read failed")
             self.respond(502, {"error": "waypoints read failed"}); return
+        self.respond(200, result)
+
+    def handle_guide(self, rest):
+        """GET /services/guide/<name> only: the text of one Markdown file of lightnav's docs/guide. No action lock: nothing is changed."""
+        if self.command != "GET":
+            self.respond(405, {"error": "method not allowed"}); return
+        if len(rest) != 1:
+            self.respond(404, {"error": "not found"}); return
+        if self.headers.get("Content-Length", "0") != "0" or self.headers.get("Transfer-Encoding"):
+            self.respond(400, {"error": "body not allowed"}); return
+        try:
+            result = self.manager.read_guide_file(rest[0])
+        except InvalidRequestError as error:
+            self.respond(400, {"error": str(error)}); return
+        except NotFoundError as error:
+            self.respond(404, {"error": str(error)}); return
+        except ConflictError as error:
+            self.respond(409, {"error": str(error)}); return
+        except (OSError, ValueError, KeyError):
+            logging.exception("guide read failed")
+            self.respond(502, {"error": "guide read failed"}); return
         self.respond(200, result)
 
     def handle_saved_maps(self, rest):
