@@ -1,7 +1,8 @@
-import { BufferAttribute, BufferGeometry, Matrix4, Points, PointsMaterial, Quaternion, Vector3, type Group } from "three";
+import { Matrix4, Quaternion, Vector3, type Group } from "three";
 import { cloudTopicChoices, frameNames, pointCloudLimits } from "../../config.ts";
 import type { FoxgloveClient } from "../../connection/foxgloveClient.ts";
 import type { PointCloudRequest, PointCloudResponse } from "../../decoding/worker.ts";
+import { CloudLayer } from "../3d/cloudLayer.ts";
 import { LatestWorker, type WorkerPort } from "../3d/latestWorker.ts";
 import type { TransformLookup, TransformTree } from "../3d/transformTree.ts";
 
@@ -55,10 +56,13 @@ export function createScanPreview(options: {
   onStatus: (text: string) => void;
   createWorker?: () => WorkerPort;
 }) {
-  const geometry = new BufferGeometry();
-  const material = new PointsMaterial({ color: scanColor, size: scanPointSizeMeters });
-  const points = new Points(geometry, material);
-  points.frustumCulled = false;
+  // 点のバッファは 3D の点群と同じく使い回す（届くたびに作り直さない）。色は 1 色にする。
+  const layer = new CloudLayer(pointCloudLimits.defaultMaximumPoints);
+  const points = layer.object;
+  points.material.vertexColors = false;
+  points.material.color.set(scanColor);
+  points.material.needsUpdate = true;
+  layer.setPointSize(scanPointSizeMeters);
   points.matrixAutoUpdate = false;
   points.visible = false;
   options.overlay.add(points);
@@ -99,8 +103,7 @@ export function createScanPreview(options: {
       report(`スキャン: ${response.error}`);
       return;
     }
-    geometry.setAttribute("position", new BufferAttribute(response.result.points, 3));
-    geometry.setDrawRange(0, response.result.count);
+    layer.update(response.result, response.frame);
     frame = response.frame;
     place();
   };
@@ -159,8 +162,7 @@ export function createScanPreview(options: {
       releaseTopic?.();
       worker?.dispose();
       points.removeFromParent();
-      geometry.dispose();
-      material.dispose();
+      layer.dispose();
     },
   };
 }

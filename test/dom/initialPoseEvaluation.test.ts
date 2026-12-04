@@ -154,6 +154,18 @@ describe("送る前の照合の当たり", () => {
     expect((control("initial-pose-send") as HTMLButtonElement).disabled).toBe(false);
   });
 
+  test("z が空でも、x, y, yaw がそろえば評価する（評価は z を使わない）", async () => {
+    await mount(true);
+    type("initial-pose-x", "1.5");
+    type("initial-pose-y", "-2");
+    (control("initial-pose-yaw-specified") as HTMLInputElement).click();
+    type("initial-pose-yaw", "0");
+
+    await vi.advanceTimersByTimeAsync(evaluationTiming.debounceMs);
+
+    expect(evaluateRequests).toHaveLength(1);
+  });
+
   test("yaw 未指定のときは評価しない", async () => {
     await mount(true);
     type("initial-pose-x", "1.5");

@@ -8,7 +8,7 @@ import { topicNames } from "../../config.ts";
 import { localizationSummary } from "../status/statusData.ts";
 import { transformTreeFor } from "../3d/transformTree.ts";
 import { addOverlay, getLastKnownRobotHeight, getMapHeightAt, isInitialPoseMode, onInitialPoseModeChange, onInitialPosePick, setInitialPoseMode } from "../3d/viewApi.ts";
-import { applyPick, describeLastPoseHeight, emptyPoseFormState, parsePoseForm, refreshHeightForPosition, type PoseFormState } from "./poseForm.ts";
+import { applyPick, describeLastPoseHeight, emptyPoseFormState, parseEvaluationCandidate, parsePoseForm, refreshHeightForPosition, type PoseFormState } from "./poseForm.ts";
 import { findSendBlocker, missionRunningRemainingMs, resetWarnings, sendBlockReasons } from "./sendGuard.ts";
 import { createEvaluationScheduler } from "./evaluationScheduler.ts";
 import { describeEvaluationForConfirmation, presentEvaluation } from "./evaluationView.ts";
@@ -153,7 +153,7 @@ export const mountPanel: MountPanel = (container, context) => {
     if (parsed.isValid) renderPreview(parsed.pose);
     const candidatePose = parsed.isValid && parsed.pose.yawRadians !== undefined ? { ...parsed.pose, yawRadians: parsed.pose.yawRadians } : undefined;
     scanPreview.setPose(candidatePose);
-    evaluation.setCandidate(candidatePose && { x: candidatePose.x, y: candidatePose.y, yawRadians: candidatePose.yawRadians });
+    evaluation.setCandidate(parseEvaluationCandidate(draft));
     scanPreview.setActive(isInitialPoseMode());
     const reasons = sendBlockReasons({
       isWriteEnabled: context.writeGate.isEnabled,
