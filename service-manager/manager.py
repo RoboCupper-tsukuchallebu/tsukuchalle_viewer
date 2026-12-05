@@ -720,26 +720,34 @@ class Manager:
         """Open map.pcd or trajectory.csv of the active map (saved_map_name None) or of one saved map, for streaming. Returns (file, size, content type).
 
         The caller must close the file. A symbolic link (the file, or the directory of a saved map), a directory, a pipe and a large file are refused.
+        The directory is opened first and the file is opened relative to that descriptor, so a directory swapped for a link in between is not followed.
         Nothing is created or changed.
         """
         if file_name not in MAP_FILE_LIMITS:
             raise InvalidRequestError("invalid file name")
         maximum_bytes, content_type = MAP_FILE_LIMITS[file_name]
+        directory_flags = os.O_RDONLY | os.O_DIRECTORY
         if saved_map_name is None:
             directory = self.active_map_directory
         else:
             if not saved_maps.is_valid_saved_map_name(saved_map_name):
                 raise InvalidRequestError("invalid map name")
             directory = self.saved_maps_directory / saved_map_name
-            if not stat.S_ISDIR(self.lstat_or_not_found(directory, f"map {saved_map_name}").st_mode):
-                raise NotFoundError(f"map {saved_map_name} was not found")
+            # Like the list of saved maps, which does not show a link: a saved map that is a link is treated as missing.
+            directory_flags |= os.O_NOFOLLOW
+        try:
+            directory_descriptor = os.open(directory, directory_flags)
+        except OSError:
+            raise NotFoundError("the map directory was not found") from None
         try:
             # O_NOFOLLOW: a link is never followed out of the directory. O_NONBLOCK: opening a named pipe must not wait for a writer.
-            descriptor = os.open(directory / file_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            descriptor = os.open(file_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_descriptor)
         except FileNotFoundError:
             raise NotFoundError(f"{file_name} was not found") from None
         except OSError:
             raise ConflictError(f"{file_name} cannot be opened") from None
+        finally:
+            os.close(directory_descriptor)
         try:
             information = os.fstat(descriptor)
             if not stat.S_ISREG(information.st_mode):
@@ -751,15 +759,6 @@ class Manager:
             os.close(descriptor)
             raise
         return file, information.st_size, content_type
-
-    @staticmethod
-    def lstat_or_not_found(path, label):
-        try:
-            return os.lstat(path)
-        except FileNotFoundError:
-            raise NotFoundError(f"{label} was not found") from None
-        except OSError:
-            raise ConflictError(f"{label} cannot be read") from None
 
     def read_waypoint_file(self, name):
         """The text of one file in the waypoints directory. A symbolic link (even one that stays inside), a directory, a pipe and a large file are refused."""

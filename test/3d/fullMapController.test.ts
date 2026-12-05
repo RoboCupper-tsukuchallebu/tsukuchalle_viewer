@@ -93,7 +93,16 @@ describe("地図ファイルを全部表示", () => {
     expect(controller.isActive()).toBe(true);
   });
 
-  it("上限（3,500,000 点）を超える分は等間隔に間引き、画面に間引いたと出す", () => {
+  it("上限（3,500,000 点）を超える map.pcd は、実際に間引いて描き、画面に間引いたと出す", async () => {
+    const { form, layers, turn } = setUp({ "/api/services/active_map/map.pcd": { status: 200, bytes: pcdBytes(Array.from({ length: 3_600_000 }, (_, index) => [index, 0, 0])) } });
+
+    turn(form.fullMap, true);
+    await vi.waitFor(() => { expect(layers.entries()).toHaveLength(1); }, { timeout: 20_000 });
+
+    expect(form.fullMapStatus.textContent).toBe("地図ファイル: 全 3,600,000 点を、上限 3,500,000 点に等間隔に間引いて表示しています（画面での間引き）");
+  }, 30_000);
+
+  it("上限を超えたときと超えないときの一言", () => {
     expect(pointCloudLimits.fullMapMaximumPoints).toBe(3_500_000);
     expect(describeFullMapLoad(3_500_000, 4_200_000)).toBe("地図ファイル: 全 4,200,000 点を、上限 3,500,000 点に等間隔に間引いて表示しています（画面での間引き）");
     expect(describeFullMapLoad(2_961_234, 2_961_234)).toBe("地図ファイル: 2,961,234 点を表示しています");

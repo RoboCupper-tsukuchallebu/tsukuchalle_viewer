@@ -119,6 +119,16 @@ class ReadActiveMapTests(MapFilesTestCase):
                 self.assertEqual(status, 409)
                 self.assertNotIn("secret", json.dumps(body))
 
+    def test_the_active_map_directory_itself_may_be_a_link_but_a_file_inside_may_not(self):
+        real = self.root / "real_map"
+        real.mkdir()
+        (real / "map.pcd").write_bytes(PCD_BYTES)
+        self.active_map.rmdir()
+        os.symlink(real, self.active_map)
+        self.assertEqual(self.request("GET", "/services/active_map/map.pcd")[2], PCD_BYTES)
+        (real / "trajectory.csv").symlink_to(real / "map.pcd")
+        self.assertEqual(self.error_of("/services/active_map/trajectory.csv")[0], 409)
+
     def test_a_directory_and_a_named_pipe_are_refused(self):
         (self.active_map / "map.pcd").mkdir()
         os.mkfifo(self.active_map / "trajectory.csv")

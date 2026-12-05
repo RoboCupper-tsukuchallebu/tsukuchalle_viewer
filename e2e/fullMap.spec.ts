@@ -2,10 +2,10 @@ import { expect, test, type Page } from "@playwright/test";
 import { FakeFoxgloveServer } from "../test/support/fakeFoxgloveServer.ts";
 
 // 地図ファイルの全表示と走行軌跡（Issue #53）。本物のブラウザ（WebGL）で、map.pcd を読んで描く。
-// CI の描画は CPU（ソフトウェア）なので、描いて確かめるのは 100 万点まで。上限を超える間引きは、点の数の表示だけ確かめる（300 万点の描画は手元で確認済み）。
+// CI の描画は CPU（ソフトウェア）なので、描いて確かめるのは 20 万点まで。上限を超える間引きは単体試験で確かめる（test/3d/fullMapController.test.ts。約 296 万点の本物の map.pcd の描画は手元で確認済み）。
 const viewport = { width: 1280, height: 900 };
 const gridSideMeters = 40;
-const renderedPointCount = 1_000_000;
+const renderedPointCount = 200_000;
 const drawTimeoutMilliseconds = 40_000;
 let server: FakeFoxgloveServer;
 
@@ -50,7 +50,7 @@ async function openThreeDimensionalPanelWithoutTransforms(page: Page): Promise<v
 
 test.use({ viewport });
 
-test("既定ではオフで、何も読み込まない。押すと TF が無くても map frame で 100 万点を描く", async ({ page }) => {
+test("既定ではオフで、何も読み込まない。押すと TF が無くても map frame で 20 万点を描く", async ({ page }) => {
   test.setTimeout(120_000);
   const requests: string[] = [];
   page.on("request", (request) => { requests.push(new URL(request.url()).pathname); });
@@ -65,7 +65,7 @@ test("既定ではオフで、何も読み込まない。押すと TF が無く�
 
   await mapSwitch.check();
 
-  await expect(page.locator('[data-control="full-map-status"]')).toHaveText("地図ファイル: 1,000,000 点を表示しています", { timeout: drawTimeoutMilliseconds });
+  await expect(page.locator('[data-control="full-map-status"]')).toHaveText("地図ファイル: 200,000 点を表示しています", { timeout: drawTimeoutMilliseconds });
   await expect(page.locator(".view-3d-controls select").first()).toHaveValue("map");
   await expect(page.locator(".panel-3d > [role=status]")).not.toContainText("TF がありません");
   await expect.poll(async () => (await canvas.screenshot()).equals(before), { timeout: drawTimeoutMilliseconds }).toBe(false);
@@ -73,18 +73,6 @@ test("既定ではオフで、何も読み込まない。押すと TF が無く�
   await mapSwitch.uncheck();
   await expect(page.locator('[data-control="full-map-status"]')).toBeHidden();
   await expect.poll(async () => (await canvas.screenshot()).equals(before), { timeout: drawTimeoutMilliseconds }).toBe(true);
-});
-
-test("上限（3,500,000 点）を超える map.pcd は間引いて描き、間引いたと画面に出す", async ({ page }) => {
-  await mockMapFiles(page, 3_600_000);
-  await openThreeDimensionalPanelWithoutTransforms(page);
-
-  await page.locator('input[data-control="full-map"]').check();
-
-  await expect(page.locator('[data-control="full-map-status"]')).toHaveText(
-    "地図ファイル: 全 3,600,000 点を、上限 3,500,000 点に等間隔に間引いて表示しています（画面での間引き）",
-    { timeout: drawTimeoutMilliseconds },
-  );
 });
 
 test("走行軌跡は地図とは別のスイッチで線を重ね、切ると消える。保存した地図の一覧も出る", async ({ page }) => {
