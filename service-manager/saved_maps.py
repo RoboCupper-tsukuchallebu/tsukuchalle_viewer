@@ -17,6 +17,7 @@ SAVED_MAP_NAME_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 REPLACED_MAP_SUFFIX = "-replaced"
 MAP_POINTS_FILE = "map.pcd"
 MAP_METADATA_FILE = "map.yaml"
+MAP_TRAJECTORY_FILE = "trajectory.csv"
 # A Python string literal as repr() prints it (`ros2 service call` prints the response with repr): '...' or "...", with backslash escapes.
 PYTHON_STRING = r"""(?:'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*")"""
 SERVICE_RESPONSE_PATTERN = re.compile(

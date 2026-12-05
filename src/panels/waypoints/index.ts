@@ -17,6 +17,7 @@ import { createNumberSprite, disposeNumberSprite } from "../3d/numberSprite.ts";
 import { addOverlay, getRobotPoseInMap, onGroundClick, onGroundClickRejected, registerDragHandles } from "../3d/viewApi.ts";
 import { createWaypointFileControl } from "./waypointFileControl.ts";
 import { createWaypointImportControl } from "./waypointImportControl.ts";
+import { canInsertAfter, placeWaypointFromClick } from "./waypointInsertion.ts";
 
 const markerRadius = 0.2;
 const markerColor = 0xffaa00;
@@ -194,7 +195,16 @@ function makeBehaviorControls(point: Waypoint, index: number): HTMLDivElement {
   return container;
 }
 
-function makeRow(point: Waypoint, index: number): HTMLLIElement {
+function makeInsertAfterButton(points: readonly Waypoint[], index: number): HTMLButtonElement {
+  const button = makeButton("この後ろに差し込む", () => { waypointStore.insertAfter(index); });
+  button.dataset["role"] = "insert-after";
+  // 次の点が無い最後の点では押せない（少し先に足すのではなく、末尾に足すのは 3D のクリック）。
+  button.disabled = !canInsertAfter(points, index);
+  button.title = button.disabled ? "最後の点です。末尾に足すには 3D の地面をクリックします。" : "次の点との中点に 1 点足します（到着時は通過）。";
+  return button;
+}
+
+function makeRow(points: readonly Waypoint[], point: Waypoint, index: number): HTMLLIElement {
   const row = document.createElement("li");
   const number = document.createElement("strong");
   number.dataset["role"] = "waypoint-number";
@@ -215,13 +225,13 @@ function makeRow(point: Waypoint, index: number): HTMLLIElement {
   });
   radiusLabel.append(radius);
   row.append(number, " ", makeCoordinateLabel("x", point, index), makeCoordinateLabel("y", point, index), radiusLabel, makeButton("↑", () => { waypointStore.move(index, -1); }),
-    makeButton("↓", () => { waypointStore.move(index, 1); }),
+    makeButton("↓", () => { waypointStore.move(index, 1); }), makeInsertAfterButton(points, index),
     makeButton("削除", () => { waypointStore.remove(index); }), makeBehaviorControls(point, index));
   return row;
 }
 
 function renderList(list: HTMLOListElement, points: readonly Waypoint[]): void {
-  list.replaceChildren(...points.map((point, index) => makeRow(point, index)));
+  list.replaceChildren(...points.map((point, index) => makeRow(points, point, index)));
 }
 
 /** 3D の目印と線を描き直し、描いた高さ（z）を返す。ドラッグ中は、まだ保存していない位置を points に入れて呼ぶ。 */
@@ -293,7 +303,7 @@ export const mountPanel: MountPanel = (container, context) => {
   const heading = document.createElement("h2");
   heading.textContent = "Waypoints";
   const hint = document.createElement("p");
-  hint.textContent = "3D の地面をクリックして配置します（map 座標）。橙色の点をドラッグすると動かせます。x・y は一覧の数値でも直せます。";
+  hint.textContent = "3D の地面をクリックして配置します（map 座標）。既存の線の近く（地面で 1.5 m 以内）をクリックすると、その線の間に差し込みます。橙色の点をドラッグすると動かせます。x・y は一覧の数値でも直せます。";
   const importMode = createImportModeControl();
   const gamepadImport = createGamepadImportControl(context, importMode);
   const fileControl = createWaypointFileControl();
@@ -345,7 +355,8 @@ export const mountPanel: MountPanel = (container, context) => {
       },
       onCancel: () => { drawOverlay(waypointStore.get()); },
     }),
-    onGroundClick((point) => { waypointStore.add(point.x, point.y); }),
+    // 既存の線分の近く（地面で 1.5 m 以内）なら、その線分の間に差し込む。そうでなければ末尾に足す。
+    onGroundClick(placeWaypointFromClick),
     onGroundClickRejected((reason) => { result.textContent = reason; }),
     waypointStore.subscribe(render), context.writeGate.subscribe(render),
     context.topicStore.subscribe(`${actionRoot}/feedback`, (entry) => { feedback.textContent = missionFeedbackText(entry.value); }),

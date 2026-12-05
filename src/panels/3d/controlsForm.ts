@@ -46,6 +46,24 @@ export function createControlsForm() {
   label("点群の点の大きさ (m) ", pointSize);
   const mapPointSize = createPointSizeInput(storageKeys.mapPointSize);
   label("地図の点の大きさ (m) ", mapPointSize);
+  // 地図ファイル（lightnav の map.pcd・trajectory.csv）の全表示と走行軌跡（Issue #53）。どちらも既定はオフで、押したときだけ読み込む。
+  const fullMapSource = document.createElement("select");
+  fullMapSource.dataset.control = "full-map-source";
+  fullMapSource.append(Object.assign(document.createElement("option"), { value: "", textContent: "現在の地図（data/map）" }));
+  label("地図ファイルの元 ", fullMapSource);
+  const fullMap = document.createElement("input");
+  fullMap.type = "checkbox";
+  fullMap.dataset.control = "full-map";
+  label("地図ファイルを全部表示 ", fullMap);
+  const fullTrajectory = document.createElement("input");
+  fullTrajectory.type = "checkbox";
+  fullTrajectory.dataset.control = "full-trajectory";
+  label("走行軌跡を重ねる（trajectory.csv） ", fullTrajectory);
+  const fullMapStatus = document.createElement("span");
+  fullMapStatus.dataset.control = "full-map-status";
+  fullMapStatus.setAttribute("role", "status");
+  fullMapStatus.hidden = true;
+  root.append(fullMapStatus);
   const velodyne = document.createElement("input");
   velodyne.type = "checkbox";
   label("velodyne を表示 ", velodyne);
@@ -130,7 +148,7 @@ export function createControlsForm() {
   const mapInput = savedMap.input;
   const trajectoryInput = topicInput("軌跡 ", topicNames.savedTrajectory);
   const missingTopicHints = { pointCloud: pointCloud.missingHint, velodyne: velodyneTopic.missingHint, savedMap: savedMap.missingHint };
-  return { root, frame, topDownButton, limit, mapLimit, pointSize, mapPointSize, velodyne, navigationDebug, navigationDebugText, gamepadWaypoints, obstacle, unknownCells, zoneDimensions, obstacleStatus, zoneSource, zoneWarning, pointCloudInput, velodyneInput, mapInput, trajectoryInput, missingTopicHints };
+  return { root, frame, topDownButton, fullMapSource, fullMap, fullTrajectory, fullMapStatus, limit, mapLimit, pointSize, mapPointSize, velodyne, navigationDebug, navigationDebugText, gamepadWaypoints, obstacle, unknownCells, zoneDimensions, obstacleStatus, zoneSource, zoneWarning, pointCloudInput, velodyneInput, mapInput, trajectoryInput, missingTopicHints };
 }
 
 export type ControlsForm = ReturnType<typeof createControlsForm>;

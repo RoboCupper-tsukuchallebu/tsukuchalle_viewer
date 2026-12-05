@@ -26,6 +26,16 @@ WAYPOINTS_ID = "waypoints"
 MAPS_ID = "maps"
 SAVED_MAPS_DIRECTORY_FROM_LIGHTNAV = ("data", "maps")
 MAXIMUM_LISTED_SAVED_MAPS = 200
+# Whole-map display of the viewer: the raw map.pcd and trajectory.csv of the active map (data/map) or of a saved map (data/maps/<name>), read only.
+# The browser sends no path. The saved map name is checked with the same rule as above, and the file name must be one of these two (so there is no
+# slash, no ".." and no percent sign), whatever the HTTP layer does with it. The files are streamed (map.pcd is tens of MB), never held in memory.
+ACTIVE_MAP_ID = "active_map"
+ACTIVE_MAP_DIRECTORY_FROM_LIGHTNAV = ("data", "map")
+MAP_FILE_LIMITS = MappingProxyType({
+    saved_maps.MAP_POINTS_FILE: (256 * 1024 * 1024, "application/octet-stream"),
+    saved_maps.MAP_TRAJECTORY_FILE: (32 * 1024 * 1024, "text/csv; charset=utf-8"),
+})
+MAP_FILE_CHUNK_BYTES = 1024 * 1024
 # The viewer writes robot.local.yaml (never robot.yaml) in the config directory of LIGHTNAV_DIR, which docker/compose.yaml mounts writable.
 # lightnav reads robot.local.yaml after robot.yaml (/config/robot.yaml and /config/robot.local.yaml in the container). The browser never sends
 # a path. Only the parameters of nav_config_items.json can be changed.
@@ -448,6 +458,7 @@ class Manager:
         # Not checked for existence either: a robot PC whose lightnav has no docs/guide yet answers 404, and the manager must still start.
         self.guide_directory = Path(environ["LIGHTNAV_DIR"], *GUIDE_DIRECTORY_FROM_LIGHTNAV)
         self.saved_maps_directory = Path(environ["LIGHTNAV_DIR"], *SAVED_MAPS_DIRECTORY_FROM_LIGHTNAV)
+        self.active_map_directory = Path(environ["LIGHTNAV_DIR"], *ACTIVE_MAP_DIRECTORY_FROM_LIGHTNAV)
 
     def compose(self, item):
         path = self.environ[item["project"]]
@@ -705,6 +716,50 @@ class Manager:
         files.sort(key=lambda file: file["name"], reverse=True)
         return {"files": files[:MAXIMUM_LISTED_WAYPOINT_FILES]}
 
+    def open_map_file(self, saved_map_name, file_name):
+        """Open map.pcd or trajectory.csv of the active map (saved_map_name None) or of one saved map, for streaming. Returns (file, size, content type).
+
+        The caller must close the file. A symbolic link (the file, or the directory of a saved map), a directory, a pipe and a large file are refused.
+        The directory is opened first and the file is opened relative to that descriptor, so a directory swapped for a link in between is not followed.
+        Nothing is created or changed.
+        """
+        if file_name not in MAP_FILE_LIMITS:
+            raise InvalidRequestError("invalid file name")
+        maximum_bytes, content_type = MAP_FILE_LIMITS[file_name]
+        directory_flags = os.O_RDONLY | os.O_DIRECTORY
+        if saved_map_name is None:
+            directory = self.active_map_directory
+        else:
+            if not saved_maps.is_valid_saved_map_name(saved_map_name):
+                raise InvalidRequestError("invalid map name")
+            directory = self.saved_maps_directory / saved_map_name
+            # Like the list of saved maps, which does not show a link: a saved map that is a link is treated as missing.
+            directory_flags |= os.O_NOFOLLOW
+        try:
+            directory_descriptor = os.open(directory, directory_flags)
+        except OSError:
+            raise NotFoundError("the map directory was not found") from None
+        try:
+            # O_NOFOLLOW: a link is never followed out of the directory. O_NONBLOCK: opening a named pipe must not wait for a writer.
+            descriptor = os.open(file_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_descriptor)
+        except FileNotFoundError:
+            raise NotFoundError(f"{file_name} was not found") from None
+        except OSError:
+            raise ConflictError(f"{file_name} cannot be opened") from None
+        finally:
+            os.close(directory_descriptor)
+        try:
+            information = os.fstat(descriptor)
+            if not stat.S_ISREG(information.st_mode):
+                raise ConflictError(f"{file_name} is not a regular file")
+            if information.st_size > maximum_bytes:
+                raise ConflictError(f"{file_name} is too large")
+            file = os.fdopen(descriptor, "rb")
+        except BaseException:
+            os.close(descriptor)
+            raise
+        return file, information.st_size, content_type
+
     def read_waypoint_file(self, name):
         """The text of one file in the waypoints directory. A symbolic link (even one that stays inside), a directory, a pipe and a large file are refused."""
         if not isinstance(name, str) or WAYPOINT_FILE_NAME_PATTERN.fullmatch(name) is None:
@@ -958,6 +1013,8 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_guide(parts[2:]); return
         if parts[:2] == ["services", MAPS_ID]:
             self.handle_saved_maps(parts[2:]); return
+        if parts[:2] == ["services", ACTIVE_MAP_ID]:
+            self.handle_map_file(None, parts[2:]); return
         if parts == ["services", LOCALIZATION_ID, "use_map"]:
             self.handle_use_map(); return
         allowed_actions = ("start", "stop", "save_map") if len(parts) > 1 and parts[1] == LOCALIZATION_ID else ("start", "stop")
@@ -1085,6 +1142,8 @@ class Handler(BaseHTTPRequestHandler):
         """GET only: the list of the saved maps (data/maps). No action lock: nothing is changed."""
         if self.command != "GET":
             self.respond(405, {"error": "method not allowed"}); return
+        if len(rest) == 2:
+            self.handle_map_file(rest[0], rest[1:]); return
         if rest:
             self.respond(404, {"error": "not found"}); return
         if self.headers.get("Content-Length", "0") != "0" or self.headers.get("Transfer-Encoding"):
@@ -1097,6 +1156,47 @@ class Handler(BaseHTTPRequestHandler):
             logging.exception("saved maps read failed")
             self.respond(502, {"error": "saved maps read failed"}); return
         self.respond(200, result)
+
+    def handle_map_file(self, saved_map_name, rest):
+        """GET /services/active_map/<file> and /services/maps/<name>/<file>: the raw map.pcd or trajectory.csv, streamed. No action lock: nothing is changed."""
+        if self.command != "GET":
+            self.respond(405, {"error": "method not allowed"}); return
+        if len(rest) != 1:
+            self.respond(404, {"error": "not found"}); return
+        if self.headers.get("Content-Length", "0") != "0" or self.headers.get("Transfer-Encoding"):
+            self.respond(400, {"error": "body not allowed"}); return
+        try:
+            file, size, content_type = self.manager.open_map_file(saved_map_name, rest[0])
+        except InvalidRequestError as error:
+            self.respond(400, {"error": str(error)}); return
+        except NotFoundError as error:
+            self.respond(404, {"error": str(error)}); return
+        except ConflictError as error:
+            self.respond(409, {"error": str(error)}); return
+        except (OSError, ValueError, KeyError):
+            logging.exception("map file read failed")
+            self.respond(502, {"error": "map file read failed"}); return
+        with file:
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(size))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            try:
+                remaining = size
+                while remaining > 0:
+                    chunk = file.read(min(MAP_FILE_CHUNK_BYTES, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+            except OSError:
+                logging.warning("map file stream stopped")
+                remaining = -1
+            if remaining != 0:
+                # A file that shrank while it was read, or a client that went away: the length promised cannot be kept, so end the connection.
+                self.close_connection = True
 
     def handle_use_map(self):
         """POST {"name"}: make a saved map the active one. The action lock is held only for the checks (see Manager.use_map)."""
