@@ -127,6 +127,47 @@ for (const viewport of viewports) {
       expect(await page.locator(".panel-waypoints li").count()).toBe(1);
     });
 
+    test("一覧の「この後ろに差し込む」は次の点との中点に 1 点足し、最後の点では押せない（Issue #53）", async ({ page }) => {
+      const canvas = await openThreeDimensionalPanel(page);
+      const center = await centerOf(canvas);
+      await page.mouse.click(center.x, center.y);
+      await page.mouse.click(center.x + 70, center.y - 40);
+      await expect(page.locator(".panel-waypoints li")).toHaveCount(2);
+      const [first, second] = await waypointPositions(page);
+      const insertButtons = page.locator('.panel-waypoints button[data-role="insert-after"]');
+      await expect(insertButtons.nth(1)).toBeDisabled();
+
+      await insertButtons.first().click();
+
+      const positions = await waypointPositions(page);
+      expect(positions).toHaveLength(3);
+      expect(positions[0]).toEqual(first);
+      expect(positions[2]).toEqual(second);
+      expect(positions[1]?.x).toBeCloseTo(((first?.x ?? 0) + (second?.x ?? 0)) / 2, 1);
+      expect(positions[1]?.y).toBeCloseTo(((first?.y ?? 0) + (second?.y ?? 0)) / 2, 1);
+      await expect(insertButtons.nth(2)).toBeDisabled();
+    });
+
+    test("3D で既存の線の近くをクリックすると、末尾ではなくその線の間に差し込む（Issue #53）", async ({ page }) => {
+      const canvas = await openThreeDimensionalPanel(page);
+      const center = await centerOf(canvas);
+      const end = { x: center.x + 120, y: center.y - 60 };
+      await page.mouse.click(center.x, center.y);
+      await page.mouse.click(end.x, end.y);
+      await expect(page.locator(".panel-waypoints li")).toHaveCount(2);
+      const [first, second] = await waypointPositions(page);
+
+      await page.mouse.click((center.x + end.x) / 2, (center.y + end.y) / 2);
+
+      const positions = await waypointPositions(page);
+      expect(positions).toHaveLength(3);
+      expect(positions[0]).toEqual(first);
+      expect(positions[2], "最後の点は動かず、新しい点は間に入る").toEqual(second);
+      const between = positions[1];
+      expect(between?.x).toBeGreaterThan(Math.min(first?.x ?? 0, second?.x ?? 0));
+      expect(between?.x).toBeLessThan(Math.max(first?.x ?? 0, second?.x ?? 0));
+    });
+
     test("一覧の x・y の数値を直せて、画面が横にはみ出さない", async ({ page }) => {
       const canvas = await openThreeDimensionalPanel(page);
       const center = await centerOf(canvas);

@@ -81,6 +81,10 @@ export const pointCloudLimits = {
   defaultMaximumPoints: 200_000,
   /** 保存した地図は 1 回だけ届くので別の上限にする。 */
   savedMapMaximumPoints: 2_000_000,
+  /** 「地図ファイルを全部表示」（map.pcd）で描く点の上限（Issue #53）。lightnav の map.pcd は約 296 万点。超えたら等間隔に間引く。 */
+  fullMapMaximumPoints: 3_500_000,
+  /** 走行軌跡（trajectory.csv）の線の点の上限。超えたら等間隔に間引く。 */
+  trajectoryMaximumPoints: 500_000,
 } as const;
 
 // 地図タイル（国土地理院の標準地図が既定。出典の表示が要る。仕様 3.4 節）

@@ -9,6 +9,8 @@ export function createFrameSelection(
   onChange: () => void,
   /** 真の間は表示フレームを map に固定する（初期位置の設定モード。map への TF が無くても地図を map のまま見るため）。 */
   isMapFrameForced: () => boolean = () => false,
+  /** 真の間は、TF に map が無くても選択肢に map を出す（固定はしない）。localization が動かず map への TF が無いとき、map frame の地図ファイル（Issue #53）を見るため。 */
+  isMapFrameOffered: () => boolean = () => false,
 ) {
   let preferredFrame = readStoredText(storageKeys.selected3dFrame) ?? frameNames.map;
   let selectedFrame: string = frameNames.map;
@@ -30,7 +32,8 @@ export function createFrameSelection(
     update() {
       const isForced = isMapFrameForced();
       const treeFrames = transformTree.frames();
-      const frames = (isForced && !treeFrames.includes(frameNames.map) ? [...treeFrames, frameNames.map] : treeFrames).sort();
+      const needsMapFrame = isForced || isMapFrameOffered();
+      const frames = (needsMapFrame && !treeFrames.includes(frameNames.map) ? [...treeFrames, frameNames.map] : treeFrames).sort();
       select.disabled = isForced;
       if (frames.length === 0) {
         return;

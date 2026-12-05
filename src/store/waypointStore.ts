@@ -39,6 +39,22 @@ export const waypointStore = {
   add: (x: number, y: number): void => {
     update([...points, { x, y, arrival_radius_m: 0 }]);
   },
+  /**
+   * index の位置（0 始まり。0〜点の数）に新しい点を入れる。到達半径は add と同じ 0、到着時の行動の欄は付けない（既定の通過）。
+   * 走り始める点を人が選んでいれば、その点を指し続けるよう番号をずらす（規則 A）。選んでいなければ 0 のまま。
+   */
+  insertAt: (index: number, x: number, y: number): void => {
+    if (!Number.isInteger(index) || index < 0 || index > points.length || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    const next = [...points.slice(0, index), { x, y, arrival_radius_m: 0 }, ...points.slice(index)];
+    update(next, isStartChosen && startIndex >= index ? startIndex + 1 : startIndex);
+  },
+  /** index の点とその次の点の中点に 1 点入れる。最後の点（次の点が無い）や範囲外は何もしない。 */
+  insertAfter: (index: number): void => {
+    const current = points[index];
+    const following = points[index + 1];
+    if (!current || !following) return;
+    waypointStore.insertAt(index + 1, (current.x + following.x) / 2, (current.y + following.y) / 2);
+  },
   remove: (index: number): void => {
     if (!points[index]) return;
     update(points.filter((_, pointIndex) => pointIndex !== index), startIndexAfterRemoval(index), isStartChosen && index !== startIndex);

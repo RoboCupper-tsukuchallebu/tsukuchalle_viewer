@@ -14,6 +14,8 @@ import { createObstacleLayer } from "./obstacleLayer.ts";
 import { createObstacleController } from "./obstacleController.ts";
 import { setObjectTransform } from "./frameTransform.ts";
 import { createPathLayer } from "./pathLayer.ts";
+import { createFullMapController } from "./fullMapController.ts";
+import { createFullMapLayers } from "./fullMapLayer.ts";
 import { createGamepadWaypointLayer } from "./gamepadWaypointLayer.ts";
 import { createGamepadWaypointController } from "./gamepadWaypointController.ts";
 import { createNavigationDebugLayer, placementReasons, type Placement } from "./navigationDebugLayer.ts";
@@ -65,6 +67,7 @@ export const mountPanel: MountPanel = (container, context) => {
   const obstacles = createObstacleLayer(scene);
   const pathLayer = createPathLayer(scene, report);
   const gamepadWaypoints = createGamepadWaypointLayer(scene);
+  const fullMapLayers = createFullMapLayers(scene);
   const navigationDebug = createNavigationDebugLayer(scene);
   const refresh = () => {
     const robotHeight = robotHeightInMap(transformTree, Date.now());
@@ -80,6 +83,7 @@ export const mountPanel: MountPanel = (container, context) => {
       clouds: clouds.layers,
       paths: pathLayer.paths,
       gamepadWaypoints,
+      fullMapEntries: fullMapLayers.entries(),
       report,
     });
   };
@@ -96,10 +100,13 @@ export const mountPanel: MountPanel = (container, context) => {
     if (!zoneFrame) obstacles.zoneGroup.visible = false;
     report("obstacleZones", zoneFrame ? placementReasons("障害物のゾーン", place(obstacles.zoneGroup, zoneFrame), zoneFrame, selectedFrame).join("") : "");
   };
-  const frameSelection = createFrameSelection(select, transformTree, refresh, isInitialPoseMode);
+  // 地図ファイルの全表示が入っている間は、TF に map が無くても表示フレームに map を選べるようにする（localization が動いていなくても見るため）。
+  const frameSelection = createFrameSelection(select, transformTree, refresh, isInitialPoseMode, () => fullMap.isActive());
   releases.push(onInitialPoseModeChange(() => { frameSelection.update(); }));
   obstacles.clear();
   const clouds = createCloudController(scene, context, form, report, refresh);
+  const fullMap = createFullMapController({ form, layers: fullMapLayers, refresh, updateFrames: () => { frameSelection.update(); }, report });
+  releases.push(() => { fullMap.dispose(); });
   // 既定で ON のスイッチは作った時点で購読を始め、refresh が clouds を読むので clouds の後に作る。
   releases.push(createObstacleController(context, form, obstacles, refresh, report));
   releases.push(createGamepadWaypointController(context, form, gamepadWaypoints, refresh, report));
